@@ -10,6 +10,8 @@ namespace PuckReplayMod
         public const string ReplaySummaryFileSuffix = ".summary.json";
         public const string ReplayMagic = "PUCK_REPLAY_V2";
         public const string ReplayBinaryMagic = "PRB1";
+        public const string RecordingSourceRecording = "Recording";
+        public const string RecordingSourceInstantReplay = "InstantReplay";
         public const int ReplayDtoFormatVersion = 4;
         public const int ReplayBinaryFormatVersion = 6;
         public const int ReplaySummaryCacheVersion = 8;

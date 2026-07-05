@@ -12,6 +12,7 @@ namespace PuckReplayMod
     public class ClientReplayRecorder
     {
         private const int KeyframeIntervalSeconds = 30;
+        private const int InstantReplayKeyframeIntervalSeconds = 5;
         private readonly ReplayModSettings settings;
         private readonly ReplayStorageService storage;
         private readonly List<Player> activeBodyPlayers = new List<Player>(16);
@@ -29,6 +30,7 @@ namespace PuckReplayMod
         private bool isRecordingSuppressed;
         private bool autoRecordingPausedByManualStop;
         private bool startRequested;
+        private bool startRequestedInstantReplay;
         private bool scoreboardSnapshotRequested;
         private bool firstTickLogged;
         private bool stalledTickWarningLogged;
@@ -37,8 +39,10 @@ namespace PuckReplayMod
         private bool markerInputFailureLogged;
         private bool streamingWriteFailureLogged;
         private bool currentRecordingIsManual;
+        private bool currentRecordingIsInstantReplay;
         private bool currentRecordingHasSeenGame;
         private bool currentRecordingSaveConfirmed;
+        private int nextInstantReplayPruneTick;
         private float recordingStartedRealtime;
         private float nextCaptureProfileRealtime;
         private float captureProfileEndRealtime;
@@ -62,9 +66,32 @@ namespace PuckReplayMod
             get { return this.currentSession != null; }
         }
 
+        public bool IsInstantReplayBuffering
+        {
+            get { return this.currentSession != null && this.currentRecordingIsInstantReplay; }
+        }
+
+        public bool IsFullRecording
+        {
+            get { return this.currentSession != null && !this.currentRecordingIsInstantReplay; }
+        }
+
         public int CurrentTick
         {
             get { return this.currentTick; }
+        }
+
+        public int CurrentTickRate
+        {
+            get
+            {
+                if (this.currentSession != null && this.currentSession.Header != null && this.currentSession.Header.TickRate > 0)
+                {
+                    return this.currentSession.Header.TickRate;
+                }
+
+                return this.settings != null ? Mathf.Max(1, this.settings.CaptureTickRate) : 1;
+            }
         }
 
         public bool IsRecordingSuppressed
@@ -98,19 +125,40 @@ namespace PuckReplayMod
         public void Tick(float deltaTime)
         {
             this.PollPendingSaves();
-            this.PollAutomaticRecordingThreshold();
-
-            if (this.startRequested && !this.IsRecording)
+            if (this.IsInstantReplayBuffering && !IsInstantReplayEnabled(this.settings))
             {
+                this.StopRecording(false, "instant replay disabled");
+            }
+
+            this.PollAutomaticRecordingThreshold();
+            this.PollInstantReplayStart();
+
+            if (this.startRequested)
+            {
+                bool isInstantReplayStart = this.startRequestedInstantReplay;
                 string reason = string.IsNullOrEmpty(this.startReason) ? "gameplay observed" : this.startReason;
                 this.startRequested = false;
+                this.startRequestedInstantReplay = false;
                 this.startReason = null;
-                this.StartRecording(reason);
+                if (!isInstantReplayStart && this.IsInstantReplayBuffering)
+                {
+                    this.StopRecording(false, "normal recording started");
+                }
+
+                if (!this.IsRecording)
+                {
+                    this.StartRecording(reason, false, isInstantReplayStart);
+                }
             }
 
             if (this.IsKeyPressed(this.settings.ManualRecordingKey))
             {
                 this.ToggleManualRecording();
+            }
+
+            if (this.settings.EnableInstantReplay && this.IsKeyPressed(this.settings.InstantReplayKey))
+            {
+                this.SaveInstantReplay();
             }
 
             if (this.IsRecording && this.IsKeyPressed(this.settings.MarkerKey))
@@ -142,6 +190,7 @@ namespace PuckReplayMod
                     long captureStartTicks = this.settings.EnableDebugProfiling ? Stopwatch.GetTimestamp() : 0L;
                     this.RecordTransformFrame();
                     this.RecordKeyframeIfDue();
+                    this.PruneInstantReplayBufferIfDue();
                     if (this.settings.EnableDebugProfiling)
                     {
                         this.TrackCaptureProfile(Stopwatch.GetTimestamp() - captureStartTicks, realtime);
@@ -208,8 +257,14 @@ namespace PuckReplayMod
                 return;
             }
 
+            if (this.IsInstantReplayBuffering)
+            {
+                this.StopRecording(false, "manual recording started");
+            }
+
             this.autoRecordingPausedByManualStop = false;
             this.startRequested = false;
+            this.startRequestedInstantReplay = false;
             this.startReason = null;
             this.StartRecording("manual hotkey", true);
         }
@@ -223,6 +278,7 @@ namespace PuckReplayMod
 
             this.autoRecordingPausedByManualStop = true;
             this.startRequested = false;
+            this.startRequestedInstantReplay = false;
             this.startReason = null;
             this.currentRecordingSaveConfirmed = true;
             this.StopRecording(true, "manual hotkey");
@@ -230,12 +286,25 @@ namespace PuckReplayMod
 
         private void StartRecording(string reason, bool ignoreAutoRecord)
         {
-            if (this.IsRecording || (!ignoreAutoRecord && !IsAutomaticRecordingEnabled(this.settings)) || this.isRecordingSuppressed)
+            this.StartRecording(reason, ignoreAutoRecord, false);
+        }
+
+        private void StartRecording(string reason, bool ignoreAutoRecord, bool isInstantReplay)
+        {
+            if (!isInstantReplay && this.IsInstantReplayBuffering)
+            {
+                this.StopRecording(false, "normal recording started");
+            }
+
+            if (this.IsRecording ||
+                this.isRecordingSuppressed ||
+                (isInstantReplay && !IsInstantReplayEnabled(this.settings)) ||
+                (!isInstantReplay && !ignoreAutoRecord && !IsAutomaticRecordingEnabled(this.settings)))
             {
                 return;
             }
 
-            if (!ignoreAutoRecord && !this.HasEnoughPlayersToAutoRecord())
+            if (!isInstantReplay && !ignoreAutoRecord && !this.HasEnoughPlayersToAutoRecord())
             {
                 return;
             }
@@ -249,9 +318,11 @@ namespace PuckReplayMod
             this.transformCaptureFailureLogged = false;
             this.scoreboardCaptureFailureLogged = false;
             this.streamingWriteFailureLogged = false;
-            this.currentRecordingIsManual = ignoreAutoRecord;
+            this.currentRecordingIsManual = ignoreAutoRecord && !isInstantReplay;
+            this.currentRecordingIsInstantReplay = isInstantReplay;
             this.currentRecordingHasSeenGame = false;
-            this.currentRecordingSaveConfirmed = this.settings.SaveOnDisconnect;
+            this.currentRecordingSaveConfirmed = !isInstantReplay && this.settings.SaveOnDisconnect;
+            this.nextInstantReplayPruneTick = 0;
             if (this.settings.EnableDebugProfiling)
             {
                 this.ResetCaptureProfile(this.recordingStartedRealtime);
@@ -265,17 +336,25 @@ namespace PuckReplayMod
             this.currentSession.Header.RecordedBy = this.GetRecorderName();
             try
             {
-                int compressionMode = this.settings.CompressNewRecordings
-                    ? ReplayBinarySerializer.ChunkCompressionDeflate
-                    : ReplayBinarySerializer.ChunkCompressionNone;
-                int encodingMode = this.settings.UseDeltaTransformEncoding
-                    ? ReplayBinarySerializer.ChunkEncodingDeltaTransformFramesV1
-                    : ReplayBinarySerializer.ChunkEncodingRawEvents;
-                this.currentWriter = this.storage.CreateChunkedRecordingWriter(this.currentSession.Header, compressionMode, encodingMode);
+                if (isInstantReplay)
+                {
+                    this.currentWriter = null;
+                }
+                else
+                {
+                    int compressionMode = this.settings.CompressNewRecordings
+                        ? ReplayBinarySerializer.ChunkCompressionDeflate
+                        : ReplayBinarySerializer.ChunkCompressionNone;
+                    int encodingMode = this.settings.UseDeltaTransformEncoding
+                        ? ReplayBinarySerializer.ChunkEncodingDeltaTransformFramesV1
+                        : ReplayBinarySerializer.ChunkEncodingRawEvents;
+                    this.currentWriter = this.storage.CreateChunkedRecordingWriter(this.currentSession.Header, compressionMode, encodingMode);
+                }
             }
             catch (Exception exception)
             {
                 this.currentSession = null;
+                this.currentRecordingIsInstantReplay = false;
                 ReplayModLog.Warning("Failed to start chunked replay writer: " + exception.Message);
                 return;
             }
@@ -286,8 +365,8 @@ namespace PuckReplayMod
             this.TrackGameSeen(initialSnapshot.GameState);
             this.RecordEvent("InitialSnapshot", initialSnapshot);
             this.RecordKeyframe(initialSnapshot);
-            this.nextKeyframeTick = Math.Max(1, this.currentSession.Header.TickRate * KeyframeIntervalSeconds);
-            ReplayModLog.Info("Recording started (" + reason + ").");
+            this.nextKeyframeTick = Math.Max(1, this.currentSession.Header.TickRate * this.GetKeyframeIntervalSeconds());
+            ReplayModLog.Info((isInstantReplay ? "Instant Replay buffering started" : "Recording started") + " (" + reason + ").");
             Action recordingStateChanged = this.RecordingStateChanged;
             if (recordingStateChanged != null)
             {
@@ -307,12 +386,15 @@ namespace PuckReplayMod
             ReplaySessionData session = this.currentSession;
             ReplayChunkedRecordingWriter writer = this.currentWriter;
             bool saveConfirmed = this.currentRecordingSaveConfirmed;
+            bool wasInstantReplay = this.currentRecordingIsInstantReplay;
             int eventCount = this.currentEventCount;
             this.currentSession = null;
             this.currentWriter = null;
             this.currentEventCount = 0;
             this.nextKeyframeTick = 0;
+            this.nextInstantReplayPruneTick = 0;
             this.currentRecordingIsManual = false;
+            this.currentRecordingIsInstantReplay = false;
             this.currentRecordingHasSeenGame = false;
             this.currentRecordingSaveConfirmed = false;
             this.tickAccumulator = 0f;
@@ -320,6 +402,11 @@ namespace PuckReplayMod
             session.Header.EndedUtcTicks = DateTime.UtcNow.Ticks;
             session.Header.TotalTicks = this.currentTick;
             session.Header.EventCount = eventCount;
+
+            if (wasInstantReplay)
+            {
+                save = false;
+            }
 
             if (save && eventCount > 0)
             {
@@ -357,7 +444,7 @@ namespace PuckReplayMod
             }
 
             this.ClearActiveObjects();
-            ReplayModLog.Info("Recording stopped (" + reason + ").");
+            ReplayModLog.Info((wasInstantReplay ? "Instant Replay buffering stopped" : "Recording stopped") + " (" + reason + ").");
             Action recordingStateChanged = this.RecordingStateChanged;
             if (recordingStateChanged != null)
             {
@@ -389,6 +476,7 @@ namespace PuckReplayMod
 
             this.isRecordingSuppressed = isSuppressed;
             this.startRequested = false;
+            this.startRequestedInstantReplay = false;
             this.startReason = null;
             if (isSuppressed && this.IsRecording)
             {
@@ -740,30 +828,33 @@ namespace PuckReplayMod
                 return false;
             }
 
-            if (this.autoRecordingPausedByManualStop)
-            {
-                return false;
-            }
-
             if (this.IsRecording)
             {
                 return true;
             }
 
-            if (!IsAutomaticRecordingEnabled(this.settings))
+            if (IsAutomaticRecordingEnabled(this.settings) && !this.autoRecordingPausedByManualStop && this.HasEnoughPlayersToAutoRecord())
             {
+                this.startRequested = true;
+                this.startRequestedInstantReplay = false;
+                if (string.IsNullOrEmpty(this.startReason))
+                {
+                    this.startReason = reason;
+                }
+
                 return false;
             }
 
-            if (!this.HasEnoughPlayersToAutoRecord())
+            if (IsInstantReplayEnabled(this.settings) && this.IsInGame())
             {
-                return false;
-            }
+                this.startRequested = true;
+                this.startRequestedInstantReplay = true;
+                if (string.IsNullOrEmpty(this.startReason))
+                {
+                    this.startReason = "instant replay";
+                }
 
-            this.startRequested = true;
-            if (string.IsNullOrEmpty(this.startReason))
-            {
-                this.startReason = reason;
+                return false;
             }
 
             return false;
@@ -771,7 +862,7 @@ namespace PuckReplayMod
 
         private void HandleSplitRecordingGameState(GameStatePayload gameState)
         {
-            if (this.settings == null || !this.settings.SplitRecordingsByGameEnd || !this.IsRecording)
+            if (this.settings == null || !this.settings.SplitRecordingsByGameEnd || !this.IsFullRecording)
             {
                 return;
             }
@@ -832,7 +923,7 @@ namespace PuckReplayMod
 
         private void PollAutomaticRecordingThreshold()
         {
-            if (this.IsRecording || this.startRequested || this.isRecordingSuppressed || this.autoRecordingPausedByManualStop)
+            if (this.startRequested || this.isRecordingSuppressed || this.autoRecordingPausedByManualStop)
             {
                 return;
             }
@@ -842,8 +933,41 @@ namespace PuckReplayMod
                 return;
             }
 
+            if (this.IsFullRecording)
+            {
+                return;
+            }
+
+            if (this.IsInstantReplayBuffering)
+            {
+                this.StopRecording(false, "automatic recording started");
+            }
+
             this.startRequested = true;
+            this.startRequestedInstantReplay = false;
             this.startReason = "minimum player threshold reached";
+        }
+
+        private void PollInstantReplayStart()
+        {
+            if (this.IsRecording || this.startRequested || this.isRecordingSuppressed)
+            {
+                return;
+            }
+
+            if (!IsInstantReplayEnabled(this.settings) || !this.IsInGame())
+            {
+                return;
+            }
+
+            if (IsAutomaticRecordingEnabled(this.settings) && !this.autoRecordingPausedByManualStop && this.HasEnoughPlayersToAutoRecord())
+            {
+                return;
+            }
+
+            this.startRequested = true;
+            this.startRequestedInstantReplay = true;
+            this.startReason = "instant replay";
         }
 
         private void RecordTransformFrame()
@@ -1210,11 +1334,14 @@ namespace PuckReplayMod
         {
             if (!this.IsRecording || this.currentWriter == null || this.nextKeyframeTick <= 0 || this.currentTick < this.nextKeyframeTick)
             {
-                return;
+                if (!this.IsInstantReplayBuffering || this.nextKeyframeTick <= 0 || this.currentTick < this.nextKeyframeTick)
+                {
+                    return;
+                }
             }
 
             this.RecordKeyframe(this.BuildInitialSnapshot());
-            int intervalTicks = Math.Max(1, this.currentSession.Header.TickRate * KeyframeIntervalSeconds);
+            int intervalTicks = Math.Max(1, this.currentSession.Header.TickRate * this.GetKeyframeIntervalSeconds());
             while (this.nextKeyframeTick <= this.currentTick)
             {
                 this.nextKeyframeTick += intervalTicks;
@@ -1223,12 +1350,26 @@ namespace PuckReplayMod
 
         private void RecordKeyframe(InitialSnapshotPayload snapshot)
         {
+            if (this.currentSession != null && this.currentRecordingIsInstantReplay && snapshot != null)
+            {
+                this.currentSession.Keyframes.Add(new ReplayKeyframeDto
+                {
+                    Tick = this.currentTick,
+                    Snapshot = snapshot
+                });
+            }
+
             if (this.currentWriter == null || snapshot == null)
             {
                 return;
             }
 
             this.currentWriter.AddKeyframe(this.currentTick, snapshot);
+        }
+
+        private int GetKeyframeIntervalSeconds()
+        {
+            return this.currentRecordingIsInstantReplay ? InstantReplayKeyframeIntervalSeconds : KeyframeIntervalSeconds;
         }
 
         private void RebuildActiveObjects()
@@ -1350,8 +1491,771 @@ namespace PuckReplayMod
             this.nextCaptureProfileRealtime += 2f;
         }
 
+        private void SaveInstantReplay()
+        {
+            if (!this.IsInstantReplayBuffering)
+            {
+                ReplayModLog.Info("Instant Replay save ignored because the buffer is not active.");
+                return;
+            }
+
+            ReplaySessionData clip = this.BuildInstantReplayClipSession();
+            if (clip == null || clip.Header == null || clip.Events == null || clip.Events.Count <= 0)
+            {
+                ReplayModLog.Info("Instant Replay save ignored because there is not enough buffered gameplay yet.");
+                return;
+            }
+
+            int compressionMode = this.settings.CompressNewRecordings
+                ? ReplayBinarySerializer.ChunkCompressionDeflate
+                : ReplayBinarySerializer.ChunkCompressionNone;
+            int encodingMode = this.settings.UseDeltaTransformEncoding
+                ? ReplayBinarySerializer.ChunkEncodingDeltaTransformFramesV1
+                : ReplayBinarySerializer.ChunkEncodingRawEvents;
+            this.pendingSaveTasks.Add(this.storage.SaveChunkedReplayAsync(clip, compressionMode, encodingMode, 0, this.settings.StorageLimitMb, ReplayModConstants.RecordingSourceInstantReplay));
+            ReplayModLog.Info(
+                "Queued Instant Replay save (" +
+                (clip.Header.TotalTicks / (float)Math.Max(1, clip.Header.TickRate)).ToString("0.0") +
+                "s, " + clip.Header.EventCount + " events).");
+            this.RestartInstantReplayBufferAfterSave();
+        }
+
+        private ReplaySessionData BuildInstantReplayClipSession()
+        {
+            if (this.currentSession == null || this.currentSession.Events == null || this.currentSession.Events.Count <= 0)
+            {
+                return null;
+            }
+
+            int tickRate = Math.Max(1, this.currentSession.Header.TickRate);
+            int bufferTicks = Math.Max(1, Mathf.Clamp(this.settings.InstantReplayLengthSeconds, 30, 300) * tickRate);
+            int desiredStartTick = Math.Max(0, this.currentTick - bufferTicks);
+            ReplayKeyframeDto baseKeyframe = this.GetInstantReplayBaseKeyframe(desiredStartTick);
+            int baseTick = baseKeyframe != null ? Math.Max(0, baseKeyframe.Tick) : 0;
+            int clipStartTick = desiredStartTick >= baseTick ? desiredStartTick : baseTick;
+            InitialSnapshotPayload baseSnapshot = baseKeyframe != null ? this.BuildInstantReplayStartSnapshot(baseKeyframe, clipStartTick) : null;
+            if (baseSnapshot == null)
+            {
+                baseSnapshot = this.BuildInitialSnapshot();
+                clipStartTick = this.currentTick;
+            }
+
+            List<ReplayEventDto> events = new List<ReplayEventDto>();
+            events.Add(new ReplayEventDto
+            {
+                Tick = 0,
+                Type = "InitialSnapshot",
+                Payload = baseSnapshot
+            });
+
+            for (int i = 0; i < this.currentSession.Events.Count; i++)
+            {
+                ReplayEventDto replayEvent = this.currentSession.Events[i];
+                if (replayEvent == null || replayEvent.Tick <= clipStartTick || replayEvent.Tick > this.currentTick)
+                {
+                    continue;
+                }
+
+                events.Add(new ReplayEventDto
+                {
+                    Tick = Math.Max(0, replayEvent.Tick - clipStartTick),
+                    Type = replayEvent.Type,
+                    Payload = replayEvent.Payload
+                });
+            }
+
+            List<ReplayKeyframeDto> keyframes = new List<ReplayKeyframeDto>
+            {
+                new ReplayKeyframeDto
+                {
+                    Tick = 0,
+                    Snapshot = baseSnapshot
+                }
+            };
+            if (this.currentSession.Keyframes != null)
+            {
+                for (int i = 0; i < this.currentSession.Keyframes.Count; i++)
+                {
+                    ReplayKeyframeDto keyframe = this.currentSession.Keyframes[i];
+                    if (keyframe == null || keyframe.Snapshot == null || keyframe.Tick <= clipStartTick || keyframe.Tick > this.currentTick)
+                    {
+                        continue;
+                    }
+
+                    keyframes.Add(new ReplayKeyframeDto
+                    {
+                        Tick = Math.Max(0, keyframe.Tick - clipStartTick),
+                        Snapshot = keyframe.Snapshot
+                    });
+                }
+            }
+
+            ReplayHeaderDto header = CloneHeader(this.currentSession.Header);
+            int totalTicks = Math.Max(0, this.currentTick - clipStartTick);
+            double durationSeconds = totalTicks / (double)tickRate;
+            DateTime endedUtc = DateTime.UtcNow;
+            header.StartedUtcTicks = endedUtc.AddSeconds(-durationSeconds).Ticks;
+            header.EndedUtcTicks = endedUtc.Ticks;
+            header.TotalTicks = totalTicks;
+            header.EventCount = events.Count;
+            header.HasMarkers = ContainsEventType(events, "Marker");
+            header.HasChat = ContainsEventType(events, "ChatMessage");
+            header.HasScoreboard = ContainsEventType(events, "ScoreboardSnapshot");
+
+            return new ReplaySessionData
+            {
+                Header = header,
+                Events = events,
+                Keyframes = keyframes
+            };
+        }
+
+        private void RestartInstantReplayBufferAfterSave()
+        {
+            if (!this.IsInstantReplayBuffering)
+            {
+                return;
+            }
+
+            this.StopRecording(false, "instant replay saved");
+            if (IsInstantReplayEnabled(this.settings) && this.IsInGame())
+            {
+                this.StartRecording("instant replay saved", false, true);
+            }
+        }
+
+        private ReplayKeyframeDto GetInstantReplayBaseKeyframe(int desiredStartTick)
+        {
+            ReplayKeyframeDto best = null;
+            if (this.currentSession == null || this.currentSession.Keyframes == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < this.currentSession.Keyframes.Count; i++)
+            {
+                ReplayKeyframeDto keyframe = this.currentSession.Keyframes[i];
+                if (keyframe == null || keyframe.Snapshot == null || keyframe.Tick > desiredStartTick)
+                {
+                    continue;
+                }
+
+                if (best == null || keyframe.Tick > best.Tick)
+                {
+                    best = keyframe;
+                }
+            }
+
+            if (best == null && this.currentSession.Keyframes.Count > 0)
+            {
+                best = this.currentSession.Keyframes[0];
+            }
+
+            return best;
+        }
+
+        private InitialSnapshotPayload BuildInstantReplayStartSnapshot(ReplayKeyframeDto baseKeyframe, int targetTick)
+        {
+            if (baseKeyframe == null || baseKeyframe.Snapshot == null)
+            {
+                return null;
+            }
+
+            int baseTick = Math.Max(0, baseKeyframe.Tick);
+            InitialSnapshotPayload snapshot = ClonePayload(baseKeyframe.Snapshot);
+            if (snapshot == null)
+            {
+                return null;
+            }
+
+            EnsureSnapshotLists(snapshot);
+            if (this.currentSession == null || this.currentSession.Events == null || targetTick <= baseTick)
+            {
+                return snapshot;
+            }
+
+            for (int i = 0; i < this.currentSession.Events.Count; i++)
+            {
+                ReplayEventDto replayEvent = this.currentSession.Events[i];
+                if (replayEvent == null || replayEvent.Tick <= baseTick || replayEvent.Tick > targetTick)
+                {
+                    continue;
+                }
+
+                ApplyInstantReplayStartEvent(snapshot, replayEvent);
+            }
+
+            return snapshot;
+        }
+
+        private static void ApplyInstantReplayStartEvent(InitialSnapshotPayload snapshot, ReplayEventDto replayEvent)
+        {
+            if (snapshot == null || replayEvent == null || string.IsNullOrEmpty(replayEvent.Type))
+            {
+                return;
+            }
+
+            if (replayEvent.Type == "InitialSnapshot")
+            {
+                InitialSnapshotPayload payload = ClonePayload(replayEvent.Payload as InitialSnapshotPayload);
+                if (payload != null)
+                {
+                    snapshot.GameState = payload.GameState;
+                    snapshot.Players = payload.Players ?? new List<PlayerSnapshotPayload>();
+                    snapshot.PlayerBodies = payload.PlayerBodies ?? new List<BodyLifecyclePayload>();
+                    snapshot.Pucks = payload.Pucks ?? new List<PuckSnapshotPayload>();
+                    snapshot.Sticks = payload.Sticks ?? new List<StickSnapshotPayload>();
+                    snapshot.PlayerInputs = payload.PlayerInputs ?? new List<PlayerInputPayload>();
+                }
+
+                return;
+            }
+
+            if (replayEvent.Type == "GameState")
+            {
+                GameStatePayload gameState = ClonePayload(replayEvent.Payload as GameStatePayload);
+                if (gameState != null)
+                {
+                    snapshot.GameState = gameState;
+                }
+
+                return;
+            }
+
+            if (replayEvent.Type == "PlayerSpawned")
+            {
+                PlayerLifecyclePayload lifecycle = replayEvent.Payload as PlayerLifecyclePayload;
+                UpsertPlayer(snapshot, lifecycle != null ? ClonePayload(lifecycle.Player) : null);
+                return;
+            }
+
+            if (replayEvent.Type == "PlayerDespawned")
+            {
+                PlayerLifecyclePayload lifecycle = replayEvent.Payload as PlayerLifecyclePayload;
+                if (lifecycle != null && lifecycle.Player != null)
+                {
+                    RemovePlayer(snapshot, lifecycle.Player.OwnerClientId);
+                }
+
+                return;
+            }
+
+            if (replayEvent.Type == "PlayerState")
+            {
+                UpsertPlayer(snapshot, ClonePayload(replayEvent.Payload as PlayerSnapshotPayload));
+                return;
+            }
+
+            if (replayEvent.Type == "PlayerBodySpawned")
+            {
+                BodyLifecyclePayload body = ClonePayload(replayEvent.Payload as BodyLifecyclePayload);
+                if (body != null)
+                {
+                    UpsertPlayer(snapshot, ClonePayload(body.Player));
+                    UpsertBody(snapshot, body);
+                }
+
+                return;
+            }
+
+            if (replayEvent.Type == "PlayerBodyDespawned")
+            {
+                BodyLifecyclePayload body = replayEvent.Payload as BodyLifecyclePayload;
+                if (body != null)
+                {
+                    RemoveBody(snapshot, body.OwnerClientId);
+                }
+
+                return;
+            }
+
+            if (replayEvent.Type == "StickSpawned")
+            {
+                UpsertStick(snapshot, ClonePayload(replayEvent.Payload as StickSnapshotPayload));
+                return;
+            }
+
+            if (replayEvent.Type == "StickDespawned")
+            {
+                StickSnapshotPayload stick = replayEvent.Payload as StickSnapshotPayload;
+                if (stick != null)
+                {
+                    RemoveStick(snapshot, stick.OwnerClientId);
+                }
+
+                return;
+            }
+
+            if (replayEvent.Type == "PuckSpawned")
+            {
+                PuckLifecyclePayload puck = replayEvent.Payload as PuckLifecyclePayload;
+                if (puck != null)
+                {
+                    UpsertPuck(snapshot, new PuckSnapshotPayload
+                    {
+                        NetworkObjectId = puck.NetworkObjectId,
+                        Position = CloneVector3(puck.Position),
+                        Rotation = CloneQuaternion(puck.Rotation)
+                    });
+                }
+
+                return;
+            }
+
+            if (replayEvent.Type == "PuckDespawned")
+            {
+                PuckLifecyclePayload puck = replayEvent.Payload as PuckLifecyclePayload;
+                if (puck != null)
+                {
+                    RemovePuck(snapshot, puck.NetworkObjectId);
+                }
+
+                return;
+            }
+
+            if (replayEvent.Type == "TransformFrame")
+            {
+                ApplyTransformFrameToSnapshot(snapshot, replayEvent.Payload as TransformFramePayload);
+                return;
+            }
+
+            if (replayEvent.Type == "ScoreboardSnapshot")
+            {
+                ScoreboardSnapshotPayload scoreboard = replayEvent.Payload as ScoreboardSnapshotPayload;
+                if (scoreboard != null && scoreboard.Players != null)
+                {
+                    for (int i = 0; i < scoreboard.Players.Count; i++)
+                    {
+                        UpsertPlayer(snapshot, ClonePayload(scoreboard.Players[i]));
+                    }
+                }
+            }
+        }
+
+        private static void ApplyTransformFrameToSnapshot(InitialSnapshotPayload snapshot, TransformFramePayload frame)
+        {
+            if (snapshot == null || frame == null)
+            {
+                return;
+            }
+
+            if (frame.PlayerBodies != null)
+            {
+                for (int i = 0; i < frame.PlayerBodies.Count; i++)
+                {
+                    PlayerBodyTransformPayload transform = frame.PlayerBodies[i];
+                    if (transform == null)
+                    {
+                        continue;
+                    }
+
+                    BodyLifecyclePayload body = FindBody(snapshot, transform.OwnerClientId);
+                    if (body == null)
+                    {
+                        body = new BodyLifecyclePayload
+                        {
+                            OwnerClientId = transform.OwnerClientId,
+                            Player = ClonePayload(FindPlayer(snapshot, transform.OwnerClientId))
+                        };
+                        snapshot.PlayerBodies.Add(body);
+                    }
+
+                    body.Position = CloneVector3(transform.Position);
+                    body.Rotation = CloneQuaternion(transform.Rotation);
+                }
+            }
+
+            if (frame.Sticks != null)
+            {
+                for (int i = 0; i < frame.Sticks.Count; i++)
+                {
+                    StickTransformPayload transform = frame.Sticks[i];
+                    if (transform == null)
+                    {
+                        continue;
+                    }
+
+                    UpsertStick(snapshot, new StickSnapshotPayload
+                    {
+                        OwnerClientId = transform.OwnerClientId,
+                        Position = CloneVector3(transform.Position),
+                        Rotation = CloneQuaternion(transform.Rotation)
+                    });
+                }
+            }
+
+            if (frame.Pucks != null)
+            {
+                for (int i = 0; i < frame.Pucks.Count; i++)
+                {
+                    PuckTransformPayload transform = frame.Pucks[i];
+                    if (transform == null)
+                    {
+                        continue;
+                    }
+
+                    UpsertPuck(snapshot, new PuckSnapshotPayload
+                    {
+                        NetworkObjectId = transform.NetworkObjectId,
+                        Position = CloneVector3(transform.Position),
+                        Rotation = CloneQuaternion(transform.Rotation)
+                    });
+                }
+            }
+
+            if (frame.PlayerInputs != null)
+            {
+                for (int i = 0; i < frame.PlayerInputs.Count; i++)
+                {
+                    UpsertPlayerInput(snapshot, ClonePayload(frame.PlayerInputs[i]));
+                }
+            }
+        }
+
+        private static void EnsureSnapshotLists(InitialSnapshotPayload snapshot)
+        {
+            if (snapshot == null)
+            {
+                return;
+            }
+
+            snapshot.Players = snapshot.Players ?? new List<PlayerSnapshotPayload>();
+            snapshot.PlayerBodies = snapshot.PlayerBodies ?? new List<BodyLifecyclePayload>();
+            snapshot.Pucks = snapshot.Pucks ?? new List<PuckSnapshotPayload>();
+            snapshot.Sticks = snapshot.Sticks ?? new List<StickSnapshotPayload>();
+            snapshot.PlayerInputs = snapshot.PlayerInputs ?? new List<PlayerInputPayload>();
+        }
+
+        private static void UpsertPlayer(InitialSnapshotPayload snapshot, PlayerSnapshotPayload player)
+        {
+            if (snapshot == null || player == null)
+            {
+                return;
+            }
+
+            EnsureSnapshotLists(snapshot);
+            for (int i = 0; i < snapshot.Players.Count; i++)
+            {
+                if (snapshot.Players[i] != null && snapshot.Players[i].OwnerClientId == player.OwnerClientId)
+                {
+                    snapshot.Players[i] = player;
+                    UpdateBodyPlayer(snapshot, player);
+                    return;
+                }
+            }
+
+            snapshot.Players.Add(player);
+            UpdateBodyPlayer(snapshot, player);
+        }
+
+        private static void RemovePlayer(InitialSnapshotPayload snapshot, ulong ownerClientId)
+        {
+            if (snapshot == null)
+            {
+                return;
+            }
+
+            EnsureSnapshotLists(snapshot);
+            snapshot.Players.RemoveAll(player => player == null || player.OwnerClientId == ownerClientId);
+            snapshot.PlayerBodies.RemoveAll(body => body == null || body.OwnerClientId == ownerClientId);
+            snapshot.Sticks.RemoveAll(stick => stick == null || stick.OwnerClientId == ownerClientId);
+            snapshot.PlayerInputs.RemoveAll(input => input == null || input.OwnerClientId == ownerClientId);
+        }
+
+        private static void UpsertBody(InitialSnapshotPayload snapshot, BodyLifecyclePayload body)
+        {
+            if (snapshot == null || body == null)
+            {
+                return;
+            }
+
+            EnsureSnapshotLists(snapshot);
+            for (int i = 0; i < snapshot.PlayerBodies.Count; i++)
+            {
+                if (snapshot.PlayerBodies[i] != null && snapshot.PlayerBodies[i].OwnerClientId == body.OwnerClientId)
+                {
+                    snapshot.PlayerBodies[i] = body;
+                    return;
+                }
+            }
+
+            snapshot.PlayerBodies.Add(body);
+        }
+
+        private static void RemoveBody(InitialSnapshotPayload snapshot, ulong ownerClientId)
+        {
+            if (snapshot == null)
+            {
+                return;
+            }
+
+            EnsureSnapshotLists(snapshot);
+            snapshot.PlayerBodies.RemoveAll(body => body == null || body.OwnerClientId == ownerClientId);
+        }
+
+        private static BodyLifecyclePayload FindBody(InitialSnapshotPayload snapshot, ulong ownerClientId)
+        {
+            if (snapshot == null || snapshot.PlayerBodies == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < snapshot.PlayerBodies.Count; i++)
+            {
+                BodyLifecyclePayload body = snapshot.PlayerBodies[i];
+                if (body != null && body.OwnerClientId == ownerClientId)
+                {
+                    return body;
+                }
+            }
+
+            return null;
+        }
+
+        private static PlayerSnapshotPayload FindPlayer(InitialSnapshotPayload snapshot, ulong ownerClientId)
+        {
+            if (snapshot == null || snapshot.Players == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < snapshot.Players.Count; i++)
+            {
+                PlayerSnapshotPayload player = snapshot.Players[i];
+                if (player != null && player.OwnerClientId == ownerClientId)
+                {
+                    return player;
+                }
+            }
+
+            return null;
+        }
+
+        private static void UpdateBodyPlayer(InitialSnapshotPayload snapshot, PlayerSnapshotPayload player)
+        {
+            if (snapshot == null || player == null || snapshot.PlayerBodies == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < snapshot.PlayerBodies.Count; i++)
+            {
+                BodyLifecyclePayload body = snapshot.PlayerBodies[i];
+                if (body != null && body.OwnerClientId == player.OwnerClientId)
+                {
+                    body.Player = ClonePayload(player);
+                }
+            }
+        }
+
+        private static void UpsertStick(InitialSnapshotPayload snapshot, StickSnapshotPayload stick)
+        {
+            if (snapshot == null || stick == null)
+            {
+                return;
+            }
+
+            EnsureSnapshotLists(snapshot);
+            for (int i = 0; i < snapshot.Sticks.Count; i++)
+            {
+                if (snapshot.Sticks[i] != null && snapshot.Sticks[i].OwnerClientId == stick.OwnerClientId)
+                {
+                    snapshot.Sticks[i] = stick;
+                    return;
+                }
+            }
+
+            snapshot.Sticks.Add(stick);
+        }
+
+        private static void RemoveStick(InitialSnapshotPayload snapshot, ulong ownerClientId)
+        {
+            if (snapshot == null)
+            {
+                return;
+            }
+
+            EnsureSnapshotLists(snapshot);
+            snapshot.Sticks.RemoveAll(stick => stick == null || stick.OwnerClientId == ownerClientId);
+        }
+
+        private static void UpsertPuck(InitialSnapshotPayload snapshot, PuckSnapshotPayload puck)
+        {
+            if (snapshot == null || puck == null)
+            {
+                return;
+            }
+
+            EnsureSnapshotLists(snapshot);
+            for (int i = 0; i < snapshot.Pucks.Count; i++)
+            {
+                if (snapshot.Pucks[i] != null && snapshot.Pucks[i].NetworkObjectId == puck.NetworkObjectId)
+                {
+                    snapshot.Pucks[i] = puck;
+                    return;
+                }
+            }
+
+            snapshot.Pucks.Add(puck);
+        }
+
+        private static void RemovePuck(InitialSnapshotPayload snapshot, ulong networkObjectId)
+        {
+            if (snapshot == null)
+            {
+                return;
+            }
+
+            EnsureSnapshotLists(snapshot);
+            snapshot.Pucks.RemoveAll(puck => puck == null || puck.NetworkObjectId == networkObjectId);
+        }
+
+        private static void UpsertPlayerInput(InitialSnapshotPayload snapshot, PlayerInputPayload input)
+        {
+            if (snapshot == null || input == null)
+            {
+                return;
+            }
+
+            EnsureSnapshotLists(snapshot);
+            for (int i = 0; i < snapshot.PlayerInputs.Count; i++)
+            {
+                if (snapshot.PlayerInputs[i] != null && snapshot.PlayerInputs[i].OwnerClientId == input.OwnerClientId)
+                {
+                    snapshot.PlayerInputs[i] = input;
+                    return;
+                }
+            }
+
+            snapshot.PlayerInputs.Add(input);
+        }
+
+        private static Vector3Dto CloneVector3(Vector3Dto source)
+        {
+            if (source == null)
+            {
+                return null;
+            }
+
+            return new Vector3Dto
+            {
+                X = source.X,
+                Y = source.Y,
+                Z = source.Z
+            };
+        }
+
+        private static QuaternionDto CloneQuaternion(QuaternionDto source)
+        {
+            if (source == null)
+            {
+                return null;
+            }
+
+            return new QuaternionDto
+            {
+                X = source.X,
+                Y = source.Y,
+                Z = source.Z,
+                W = source.W
+            };
+        }
+
+        private static T ClonePayload<T>(T source) where T : class
+        {
+            if (source == null)
+            {
+                return null;
+            }
+
+            return JsonConvert.DeserializeObject<T>(JsonConvert.SerializeObject(source));
+        }
+
+        private void PruneInstantReplayBufferIfDue()
+        {
+            if (!this.IsInstantReplayBuffering || this.currentSession == null || this.currentSession.Events == null)
+            {
+                return;
+            }
+
+            int tickRate = Math.Max(1, this.currentSession.Header.TickRate);
+            if (this.currentTick < this.nextInstantReplayPruneTick)
+            {
+                return;
+            }
+
+            this.nextInstantReplayPruneTick = this.currentTick + tickRate;
+            int bufferTicks = Math.Max(1, Mathf.Clamp(this.settings.InstantReplayLengthSeconds, 30, 300) * tickRate);
+            int desiredStartTick = Math.Max(0, this.currentTick - bufferTicks);
+            ReplayKeyframeDto baseKeyframe = this.GetInstantReplayBaseKeyframe(desiredStartTick);
+            int baseTick = baseKeyframe != null ? Math.Max(0, baseKeyframe.Tick) : desiredStartTick;
+            if (baseTick <= 0)
+            {
+                return;
+            }
+
+            this.currentSession.Events.RemoveAll(replayEvent => replayEvent == null || replayEvent.Tick < baseTick);
+            if (this.currentSession.Keyframes != null)
+            {
+                this.currentSession.Keyframes.RemoveAll(keyframe => keyframe == null || keyframe.Tick < baseTick);
+                if (baseKeyframe != null && !this.currentSession.Keyframes.Contains(baseKeyframe))
+                {
+                    this.currentSession.Keyframes.Insert(0, baseKeyframe);
+                }
+            }
+
+            this.currentEventCount = this.currentSession.Events.Count;
+        }
+
+        private static bool ContainsEventType(List<ReplayEventDto> events, string type)
+        {
+            if (events == null || string.IsNullOrEmpty(type))
+            {
+                return false;
+            }
+
+            for (int i = 0; i < events.Count; i++)
+            {
+                if (events[i] != null && events[i].Type == type)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static ReplayHeaderDto CloneHeader(ReplayHeaderDto source)
+        {
+            source = source ?? new ReplayHeaderDto();
+            return new ReplayHeaderDto
+            {
+                Magic = source.Magic,
+                FormatVersion = source.FormatVersion,
+                ModVersion = source.ModVersion,
+                GameVersion = source.GameVersion,
+                ServerName = source.ServerName,
+                RecordedBy = source.RecordedBy,
+                StartedUtcTicks = source.StartedUtcTicks,
+                EndedUtcTicks = source.EndedUtcTicks,
+                TickRate = source.TickRate,
+                TotalTicks = source.TotalTicks,
+                EventCount = source.EventCount,
+                HasScoreboard = source.HasScoreboard,
+                HasChat = source.HasChat,
+                HasMarkers = source.HasMarkers
+            };
+        }
+
         private void ToggleManualRecording()
         {
+            if (this.IsInstantReplayBuffering)
+            {
+                this.StopRecording(false, "manual recording started");
+                this.StartManualRecording();
+                return;
+            }
+
             if (this.IsRecording)
             {
                 if (!this.settings.SaveOnDisconnect && !this.currentRecordingIsManual && !this.currentRecordingSaveConfirmed)
@@ -1461,6 +2365,11 @@ namespace PuckReplayMod
         private static bool IsAutomaticRecordingEnabled(ReplayModSettings settings)
         {
             return settings != null && settings.RecordingMode == ReplayRecordingMode.AutomaticSave;
+        }
+
+        private static bool IsInstantReplayEnabled(ReplayModSettings settings)
+        {
+            return settings != null && settings.EnableInstantReplay;
         }
 
         private bool ShouldSkipPlayer(Player player)

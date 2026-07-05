@@ -68,6 +68,17 @@ namespace PuckReplayMod
             });
         }
 
+        public Task<ReplaySaveResult> SaveChunkedReplayAsync(ReplaySessionData session, int compressionMode, int encodingMode, int minimumLengthSeconds, int storageLimitMb, string recordingSource = ReplayModConstants.RecordingSourceRecording)
+        {
+            return Task.Run(delegate
+            {
+                lock (this.saveLock)
+                {
+                    return this.SaveChunkedReplayCore(session, compressionMode, encodingMode, minimumLengthSeconds, storageLimitMb, recordingSource);
+                }
+            });
+        }
+
         public ReplayChunkedRecordingWriter CreateChunkedRecordingWriter()
         {
             return this.CreateChunkedRecordingWriter(null);
@@ -145,6 +156,110 @@ namespace PuckReplayMod
                     if (File.Exists(tempPath))
                     {
                         File.Delete(tempPath);
+                    }
+                }
+                catch
+                {
+                }
+
+                stopwatch.Stop();
+                return new ReplaySaveResult
+                {
+                    Success = false,
+                    FilePath = finalPath,
+                    ErrorMessage = exception.Message,
+                    ElapsedMilliseconds = stopwatch.ElapsedMilliseconds
+                };
+            }
+        }
+
+        private ReplaySaveResult SaveChunkedReplayCore(ReplaySessionData session, int compressionMode, int encodingMode, int minimumLengthSeconds, int storageLimitMb, string recordingSource)
+        {
+            Stopwatch stopwatch = Stopwatch.StartNew();
+            ReplayHeaderDto header = session != null ? session.Header : null;
+            string stamp = header != null && header.StartedUtcTicks > 0L
+                ? new DateTime(header.StartedUtcTicks, DateTimeKind.Utc).ToString("yyyyMMdd_HHmmss")
+                : DateTime.UtcNow.ToString("yyyyMMdd_HHmmss");
+            bool isInstantReplay = string.Equals(recordingSource, ReplayModConstants.RecordingSourceInstantReplay, StringComparison.OrdinalIgnoreCase);
+            string filePrefix = isInstantReplay ? "instant_replay_" : "replay_";
+            string finalPath = this.GetUniqueFilePath(this.ReplaysDirectory, filePrefix + stamp + ReplayModConstants.ReplayFileExtension);
+            ReplayChunkedRecordingWriter writer = null;
+
+            try
+            {
+                if (session == null || header == null)
+                {
+                    throw new InvalidOperationException("Replay session is missing.");
+                }
+
+                writer = this.CreateChunkedRecordingWriter(header, compressionMode, encodingMode);
+                if (session.Keyframes != null)
+                {
+                    for (int i = 0; i < session.Keyframes.Count; i++)
+                    {
+                        ReplayKeyframeDto keyframe = session.Keyframes[i];
+                        if (keyframe != null && keyframe.Snapshot != null)
+                        {
+                            writer.AddKeyframe(keyframe.Tick, keyframe.Snapshot);
+                        }
+                    }
+                }
+
+                if (session.Events != null)
+                {
+                    for (int i = 0; i < session.Events.Count; i++)
+                    {
+                        writer.AppendEvent(session.Events[i]);
+                    }
+                }
+
+                writer.Complete(finalPath, header);
+                writer = null;
+                ReplayFileReader reader = new ReplayFileReader();
+                ReplayFileSummary summary = reader.ReadSummary(finalPath, this.SummariesDirectory);
+                summary.RecordingSource = isInstantReplay
+                    ? ReplayModConstants.RecordingSourceInstantReplay
+                    : ReplayModConstants.RecordingSourceRecording;
+                reader.WriteSummaryCache(summary, this.SummariesDirectory);
+
+                if (minimumLengthSeconds > 0)
+                {
+                    this.CleanupShortReplays(minimumLengthSeconds);
+                }
+
+                if (storageLimitMb > 0)
+                {
+                    this.CleanupOldReplays(storageLimitMb);
+                }
+
+                FileInfo file = new FileInfo(finalPath);
+                stopwatch.Stop();
+                return new ReplaySaveResult
+                {
+                    Success = true,
+                    FilePath = finalPath,
+                    SizeBytes = file.Length,
+                    ElapsedMilliseconds = stopwatch.ElapsedMilliseconds
+                };
+            }
+            catch (Exception exception)
+            {
+                try
+                {
+                    if (writer != null)
+                    {
+                        writer.Abort();
+                    }
+                }
+                catch
+                {
+                }
+
+                try
+                {
+                    if (File.Exists(finalPath))
+                    {
+                        File.Delete(finalPath);
                     }
                 }
                 catch

@@ -69,6 +69,33 @@ namespace PuckReplayMod
             }));
 
             parent.Add(ReplayUiTools.CreateSeparator());
+            parent.Add(ReplayUiTools.CreateHeader("Instant Replay"));
+            parent.Add(ReplayUiTools.CreateNote("Instant Replay keeps a temporary recent replay only while normal recording is not active. Press the hotkey to save the recent window as a normal replay file."));
+
+            parent.Add(CreateToggleRow(
+                "Enable instant replay",
+                "Keeps a temporary replay of recent gameplay whenever manual or automatic recording is not currently running. Normal recording takes priority and discards the temporary buffer when it starts.",
+                ui.Settings.EnableInstantReplay,
+                out _,
+                delegate(bool value)
+            {
+                ui.Settings.EnableInstantReplay = value;
+                ui.SaveSettings();
+                ui.RefreshLibraryText();
+                ui.RefreshStatusIndicator();
+            }));
+
+            parent.Add(ReplayUiTools.CreateIntegerRow(
+                "Instant replay length (sec)",
+                "How much recent gameplay the instant replay hotkey should save. Values are clamped from 30 seconds to 5 minutes.",
+                ui.Settings.InstantReplayLengthSeconds,
+                delegate(int value)
+            {
+                ui.Settings.InstantReplayLengthSeconds = Mathf.Clamp(value, 30, 300);
+                ui.SaveSettings();
+            }));
+
+            parent.Add(ReplayUiTools.CreateSeparator());
             parent.Add(ReplayUiTools.CreateHeader("Quality and File Size"));
 
             parent.Add(ReplayUiTools.CreateDropdownRow(

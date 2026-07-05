@@ -414,7 +414,9 @@ namespace PuckReplayMod
                 replayCount = Directory.GetFiles(this.storage.ReplaysDirectory, "*" + ReplayModConstants.ReplayFileExtension).Length;
             }
 
-            string recordingState = this.recorder.IsRecording ? "Recording now" : (this.settings.RecordingMode == ReplayRecordingMode.AutomaticSave ? "Ready to record" : "Manual recording mode");
+            string recordingState = this.recorder.IsInstantReplayBuffering
+                ? "Instant Replay buffering"
+                : (this.recorder.IsRecording ? "Recording now" : (this.settings.RecordingMode == ReplayRecordingMode.AutomaticSave ? "Ready to record" : "Manual recording mode"));
             this.StorageLabel.text = "Saved replays: " + replayCount + "\nStatus: " + recordingState + "\nRecord rate: " + ReplayRecordingSettingsSection.FormatCaptureRate(this.settings.CaptureTickRate);
         }
 
@@ -2210,12 +2212,20 @@ namespace PuckReplayMod
                 this.settings.StatusIndicatorVisibility == ReplayIndicatorVisibility.RecordingOnly ||
                 shouldShowWithScoreboard;
 
+            if (this.recorder.IsInstantReplayBuffering)
+            {
+                this.statusLabel.style.display = shouldShowRecording ? DisplayStyle.Flex : DisplayStyle.None;
+                this.statusLabel.text = "REPLAY MOD  CLIP BUFFER  " + FormatRecorderElapsedTime(this.recorder);
+                this.statusLabel.style.backgroundColor = new Color(0.10f, 0.32f, 0.26f, 0.9f);
+                return;
+            }
+
             if (this.recorder.IsRecording)
             {
                 this.statusLabel.style.display = shouldShowRecording ? DisplayStyle.Flex : DisplayStyle.None;
                 this.statusLabel.text = !this.settings.SaveOnDisconnect && !this.recorder.IsCurrentRecordingSaveConfirmed
-                    ? "REPLAY MOD  REC UNSAVED  " + this.recorder.CurrentTick
-                    : "REPLAY MOD  REC  " + this.recorder.CurrentTick;
+                    ? "REPLAY MOD  REC UNSAVED  " + FormatRecorderElapsedTime(this.recorder)
+                    : "REPLAY MOD  REC  " + FormatRecorderElapsedTime(this.recorder);
                 this.statusLabel.style.backgroundColor = new Color(0.55f, 0.05f, 0.06f, 0.9f);
                 return;
             }
@@ -2231,6 +2241,25 @@ namespace PuckReplayMod
             this.statusLabel.style.display = shouldShowReady ? DisplayStyle.Flex : DisplayStyle.None;
             this.statusLabel.text = "REPLAY MOD  READY";
             this.statusLabel.style.backgroundColor = new Color(0.05f, 0.05f, 0.05f, 0.72f);
+        }
+
+        private static string FormatRecorderElapsedTime(ClientReplayRecorder recorder)
+        {
+            if (recorder == null)
+            {
+                return "0s";
+            }
+
+            int tickRate = Math.Max(1, recorder.CurrentTickRate);
+            float totalSeconds = Mathf.Max(0f, recorder.CurrentTick / (float)tickRate);
+            if (totalSeconds < 60f)
+            {
+                return totalSeconds.ToString("0.00") + "s";
+            }
+
+            int minutes = Mathf.FloorToInt(totalSeconds / 60f);
+            float seconds = totalSeconds - minutes * 60f;
+            return minutes + "m " + seconds.ToString("00.00") + "s";
         }
 
         internal void ApplyOverlayPosition(VisualElement element, ReplayOverlayPosition position, float offset)

@@ -337,6 +337,8 @@ namespace PuckReplayMod
                 "All",
                 "Favorites",
                 "Imported",
+                "Instant Replay",
+                "Full Recordings",
                 "Uncompressed",
                 "Compressed",
                 "Optimized",
@@ -428,6 +430,10 @@ namespace PuckReplayMod
                     return replay.IsFavorite;
                 case "Imported":
                     return replay.IsImported;
+                case "Instant Replay":
+                    return IsInstantReplay(replay);
+                case "Full Recordings":
+                    return !IsInstantReplay(replay);
                 case "Uncompressed":
                     return string.Equals(replay.CompressionProfile, "Uncompressed", StringComparison.OrdinalIgnoreCase);
                 case "Compressed":
@@ -487,6 +493,7 @@ namespace PuckReplayMod
             AppendSearchValue(builder, replay.ReplayFormatVersion.ToString());
             AppendSearchValue(builder, GetCompatibilityBadge(replay).Text);
             AppendSearchValue(builder, replay.CompressionProfile);
+            AppendSearchValue(builder, IsInstantReplay(replay) ? "instant replay clip" : "recording full recording");
             AppendSearchValue(builder, FormatDuration(replay.DurationSeconds));
             AppendSearchValue(builder, ReplayUiTools.FormatBytes(replay.SizeBytes));
             AppendSearchValue(builder, replay.SizeBytes.ToString());
@@ -696,6 +703,11 @@ namespace PuckReplayMod
                 titleRow.Add(CreateSourceBadge("IMPORTED", GetImportedTooltip(replay)));
             }
 
+            if (IsInstantReplay(replay))
+            {
+                titleRow.Add(CreateSourceBadge("CLIP", "Saved as a clip from the Instant Replay buffer.", new Color(0.78f, 0.66f, 0.98f, 1f)));
+            }
+
             CompressionBadge compressionBadge = GetCompressionBadge(replay);
             if (!string.IsNullOrEmpty(compressionBadge.Text))
             {
@@ -777,11 +789,16 @@ namespace PuckReplayMod
 
         private static Label CreateSourceBadge(string text, string tooltip)
         {
+            return CreateSourceBadge(text, tooltip, new Color(0.45f, 0.72f, 0.95f, 1f));
+        }
+
+        private static Label CreateSourceBadge(string text, string tooltip, Color backgroundColor)
+        {
             Label label = new Label(text);
             label.tooltip = tooltip;
             label.style.fontSize = 10f;
             label.style.color = Color.black;
-            label.style.backgroundColor = new Color(0.45f, 0.72f, 0.95f, 1f);
+            label.style.backgroundColor = backgroundColor;
             label.style.marginLeft = 6f;
             label.style.paddingLeft = 5f;
             label.style.paddingRight = 5f;
@@ -847,6 +864,12 @@ namespace PuckReplayMod
             }
 
             return "Imported " + new DateTime(replay.ImportedUtcTicks, DateTimeKind.Utc).ToLocalTime().ToString("MM/dd/yyyy HH:mm");
+        }
+
+        private static bool IsInstantReplay(ReplayFileSummary replay)
+        {
+            return replay != null &&
+                string.Equals(replay.RecordingSource, ReplayModConstants.RecordingSourceInstantReplay, StringComparison.OrdinalIgnoreCase);
         }
 
         private static CompatibilityBadge GetCompatibilityBadge(ReplayFileSummary replay)

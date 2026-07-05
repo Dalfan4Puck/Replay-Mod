@@ -122,6 +122,7 @@ namespace PuckReplayMod
                 IsFavorite = cachedSummary != null && cachedSummary.IsFavorite,
                 IsImported = cachedSummary != null && cachedSummary.IsImported,
                 ImportedUtcTicks = cachedSummary != null ? cachedSummary.ImportedUtcTicks : 0L,
+                RecordingSource = ResolveRecordingSource(cachedSummary, file.Name),
                 CompressionProfile = storageProfile.CompressionProfile,
                 ChunkCount = storageProfile.ChunkCount,
                 CompressedChunkCount = storageProfile.CompressedChunkCount,
@@ -176,6 +177,7 @@ namespace PuckReplayMod
                 IsFavorite = summary.IsFavorite,
                 IsImported = summary.IsImported,
                 ImportedUtcTicks = summary.ImportedUtcTicks,
+                RecordingSource = ResolveRecordingSource(summary, summary.FileName),
                 CompressionProfile = summary.CompressionProfile,
                 ChunkCount = summary.ChunkCount,
                 CompressedChunkCount = summary.CompressedChunkCount,
@@ -358,6 +360,26 @@ namespace PuckReplayMod
             return Path.Combine(summaryDirectory, Path.GetFileName(replayFilePath) + ReplayModConstants.ReplaySummaryFileSuffix);
         }
 
+        private static string ResolveRecordingSource(ReplayFileSummary summary, string fileName)
+        {
+            return ResolveRecordingSource(summary != null ? summary.RecordingSource : null, fileName);
+        }
+
+        private static string ResolveRecordingSource(string source, string fileName)
+        {
+            if (string.Equals(source, ReplayModConstants.RecordingSourceInstantReplay, StringComparison.OrdinalIgnoreCase))
+            {
+                return ReplayModConstants.RecordingSourceInstantReplay;
+            }
+
+            if (!string.IsNullOrEmpty(fileName) && fileName.StartsWith("instant_replay_", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReplayModConstants.RecordingSourceInstantReplay;
+            }
+
+            return ReplayModConstants.RecordingSourceRecording;
+        }
+
         private ReplayFileSummary ReadSummaryFast(FileInfo file, string summaryDirectory)
         {
             ReplayFileSummary cachedSummary = this.TryReadSummaryCache(file, summaryDirectory);
@@ -398,6 +420,7 @@ namespace PuckReplayMod
                 IsFavorite = false,
                 IsImported = false,
                 ImportedUtcTicks = 0L,
+                RecordingSource = ResolveRecordingSource((ReplayFileSummary)null, file.Name),
                 CompressionProfile = "Unknown",
                 ChunkCount = 0,
                 CompressedChunkCount = 0,
@@ -459,6 +482,7 @@ namespace PuckReplayMod
                 IsFavorite = cache.IsFavorite,
                 IsImported = cache.IsImported,
                 ImportedUtcTicks = cache.ImportedUtcTicks,
+                RecordingSource = ResolveRecordingSource(cache.RecordingSource, file.Name),
                 CompressionProfile = cache.CompressionProfile,
                 ChunkCount = cache.ChunkCount,
                 CompressedChunkCount = cache.CompressedChunkCount,

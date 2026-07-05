@@ -35,6 +35,7 @@ namespace PuckReplayMod
         public bool IsFavorite;
         public bool IsImported;
         public long ImportedUtcTicks;
+        public string RecordingSource;
         public string CompressionProfile;
         public int ChunkCount;
         public int CompressedChunkCount;
@@ -92,6 +93,7 @@ namespace PuckReplayMod
         public bool IsFavorite;
         public bool IsImported;
         public long ImportedUtcTicks;
+        public string RecordingSource;
         public string CompressionProfile;
         public int ChunkCount;
         public int CompressedChunkCount;

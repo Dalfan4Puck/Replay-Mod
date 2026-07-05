@@ -26,6 +26,16 @@ namespace PuckReplayMod
             }));
 
             parent.Add(CreateKeybindRow(
+                "Save instant replay",
+                "Press this key while Instant Replay is buffering to save the recent window as a normal replay file.",
+                ui.Settings.InstantReplayKey,
+                delegate(KeyCode value)
+            {
+                ui.Settings.InstantReplayKey = value;
+                ui.SaveSettings();
+            }));
+
+            parent.Add(CreateKeybindRow(
                 "Add marker",
                 "Press this while recording to mark an important moment for later playback/editor tools.",
                 ui.Settings.MarkerKey,

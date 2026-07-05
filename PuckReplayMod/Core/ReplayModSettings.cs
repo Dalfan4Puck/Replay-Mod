@@ -51,10 +51,13 @@ namespace PuckReplayMod
         public int CaptureTickRate = 30;
         public bool CompressNewRecordings = true;
         public bool UseDeltaTransformEncoding = true;
+        public bool EnableInstantReplay = false;
+        public int InstantReplayLengthSeconds = 120;
         public int MinimumPlayersToAutoRecord = 1;
         public int StorageLimitMb = 2048;
         public int MinimumReplayLengthSeconds = 10;
         public KeyCode ManualRecordingKey = KeyCode.F5;
+        public KeyCode InstantReplayKey = KeyCode.F6;
         public KeyCode MarkerKey = KeyCode.F4;
         public KeyCode ToggleStatusBadgeKey = KeyCode.F7;
         public KeyCode ToggleReplayTimeKey = KeyCode.F8;
@@ -107,6 +110,8 @@ namespace PuckReplayMod
                 CaptureTickRate = Mathf.Clamp(PlayerPrefs.GetInt(Prefix + "CaptureTickRate", 30), 5, 120),
                 CompressNewRecordings = PlayerPrefs.GetInt(Prefix + "CompressNewRecordings", 1) == 1,
                 UseDeltaTransformEncoding = PlayerPrefs.GetInt(Prefix + "UseDeltaTransformEncoding", 1) == 1,
+                EnableInstantReplay = PlayerPrefs.GetInt(Prefix + "EnableInstantReplay", 0) == 1,
+                InstantReplayLengthSeconds = Mathf.Clamp(PlayerPrefs.GetInt(Prefix + "InstantReplayLengthSeconds", 120), 30, 300),
                 MinimumPlayersToAutoRecord = Mathf.Clamp(PlayerPrefs.GetInt(Prefix + "MinimumPlayersToAutoRecord", 1), 1, 64),
                 StorageLimitMb = Mathf.Max(0, PlayerPrefs.GetInt(Prefix + "StorageLimitMb", 2048)),
                 MinimumReplayLengthSeconds = Mathf.Max(0, PlayerPrefs.GetInt(Prefix + "MinimumReplayLengthSeconds", 10)),
@@ -147,6 +152,12 @@ namespace PuckReplayMod
             if (Enum.TryParse(markerKey, true, out parsed))
             {
                 settings.MarkerKey = parsed;
+            }
+
+            string instantReplayKey = PlayerPrefs.GetString(Prefix + "InstantReplayKey", KeyCode.F6.ToString());
+            if (Enum.TryParse(instantReplayKey, true, out parsed))
+            {
+                settings.InstantReplayKey = parsed;
             }
 
             string toggleStatusBadgeKey = PlayerPrefs.GetString(Prefix + "ToggleStatusBadgeKey", KeyCode.F7.ToString());
@@ -191,10 +202,13 @@ namespace PuckReplayMod
             PlayerPrefs.SetInt(Prefix + "CaptureTickRate", Mathf.Clamp(this.CaptureTickRate, 5, 120));
             PlayerPrefs.SetInt(Prefix + "CompressNewRecordings", this.CompressNewRecordings ? 1 : 0);
             PlayerPrefs.SetInt(Prefix + "UseDeltaTransformEncoding", this.UseDeltaTransformEncoding ? 1 : 0);
+            PlayerPrefs.SetInt(Prefix + "EnableInstantReplay", this.EnableInstantReplay ? 1 : 0);
+            PlayerPrefs.SetInt(Prefix + "InstantReplayLengthSeconds", Mathf.Clamp(this.InstantReplayLengthSeconds, 30, 300));
             PlayerPrefs.SetInt(Prefix + "MinimumPlayersToAutoRecord", Mathf.Clamp(this.MinimumPlayersToAutoRecord, 1, 64));
             PlayerPrefs.SetInt(Prefix + "StorageLimitMb", Mathf.Max(0, this.StorageLimitMb));
             PlayerPrefs.SetInt(Prefix + "MinimumReplayLengthSeconds", Mathf.Max(0, this.MinimumReplayLengthSeconds));
             PlayerPrefs.SetString(Prefix + "ManualRecordingKey", this.ManualRecordingKey.ToString());
+            PlayerPrefs.SetString(Prefix + "InstantReplayKey", this.InstantReplayKey.ToString());
             PlayerPrefs.SetString(Prefix + "MarkerKey", this.MarkerKey.ToString());
             PlayerPrefs.SetString(Prefix + "ToggleStatusBadgeKey", this.ToggleStatusBadgeKey.ToString());
             PlayerPrefs.SetString(Prefix + "ToggleReplayTimeKey", this.ToggleReplayTimeKey.ToString());
