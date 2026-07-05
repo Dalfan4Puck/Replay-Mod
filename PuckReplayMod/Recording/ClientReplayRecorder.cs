@@ -42,6 +42,7 @@ namespace PuckReplayMod
         private bool currentRecordingIsInstantReplay;
         private bool currentRecordingHasSeenGame;
         private bool currentRecordingSaveConfirmed;
+        private bool waitingForAutomaticGameRestart;
         private int nextInstantReplayPruneTick;
         private float recordingStartedRealtime;
         private float nextCaptureProfileRealtime;
@@ -50,6 +51,7 @@ namespace PuckReplayMod
         private long captureProfileMaxTicks;
         private int captureProfileFrames;
         private string startReason;
+        private GameStatePayload lastObservedGameState;
 
         public ClientReplayRecorder(ReplayModSettings settings, ReplayStorageService storage)
         {
@@ -263,6 +265,7 @@ namespace PuckReplayMod
             }
 
             this.autoRecordingPausedByManualStop = false;
+            this.waitingForAutomaticGameRestart = false;
             this.startRequested = false;
             this.startRequestedInstantReplay = false;
             this.startReason = null;
@@ -277,6 +280,7 @@ namespace PuckReplayMod
             }
 
             this.autoRecordingPausedByManualStop = true;
+            this.waitingForAutomaticGameRestart = false;
             this.startRequested = false;
             this.startRequestedInstantReplay = false;
             this.startReason = null;
@@ -322,6 +326,11 @@ namespace PuckReplayMod
             this.currentRecordingIsInstantReplay = isInstantReplay;
             this.currentRecordingHasSeenGame = false;
             this.currentRecordingSaveConfirmed = !isInstantReplay && this.settings.SaveOnDisconnect;
+            if (!isInstantReplay)
+            {
+                this.waitingForAutomaticGameRestart = false;
+            }
+
             this.nextInstantReplayPruneTick = 0;
             if (this.settings.EnableDebugProfiling)
             {
@@ -387,6 +396,8 @@ namespace PuckReplayMod
             ReplayChunkedRecordingWriter writer = this.currentWriter;
             bool saveConfirmed = this.currentRecordingSaveConfirmed;
             bool wasInstantReplay = this.currentRecordingIsInstantReplay;
+            bool wasManualRecording = this.currentRecordingIsManual;
+            bool hadSeenGame = this.currentRecordingHasSeenGame;
             int eventCount = this.currentEventCount;
             this.currentSession = null;
             this.currentWriter = null;
@@ -406,6 +417,16 @@ namespace PuckReplayMod
             if (wasInstantReplay)
             {
                 save = false;
+            }
+
+            if (save &&
+                !wasInstantReplay &&
+                !wasManualRecording &&
+                this.settings.SplitRecordingsByGameEnd &&
+                !hadSeenGame)
+            {
+                save = false;
+                ReplayModLog.Info("Discarded automatic split recording because it ended before gameplay started.");
             }
 
             if (save && eventCount > 0)
@@ -478,6 +499,7 @@ namespace PuckReplayMod
             this.startRequested = false;
             this.startRequestedInstantReplay = false;
             this.startReason = null;
+            this.waitingForAutomaticGameRestart = false;
             if (isSuppressed && this.IsRecording)
             {
                 this.StopRecording(false, reason);
@@ -581,18 +603,22 @@ namespace PuckReplayMod
         private void Event_OnClientStopped(Dictionary<string, object> message)
         {
             this.autoRecordingPausedByManualStop = false;
+            this.waitingForAutomaticGameRestart = false;
+            this.lastObservedGameState = null;
             this.StopRecording(true, "client stopped");
             this.ClearActiveObjects();
         }
 
         private void Event_Everyone_OnGameStateChanged(Dictionary<string, object> message)
         {
+            GameStatePayload gameState = this.BuildGameState();
+            this.lastObservedGameState = gameState;
+            this.QueueAutomaticRecordingAfterGameEnd(gameState);
             if (!this.EnsureRecording("game state observed"))
             {
                 return;
             }
 
-            GameStatePayload gameState = this.BuildGameState();
             this.RecordEvent("GameState", gameState);
             this.HandleSplitRecordingGameState(gameState);
         }
@@ -833,6 +859,11 @@ namespace PuckReplayMod
                 return true;
             }
 
+            if (this.waitingForAutomaticGameRestart)
+            {
+                return false;
+            }
+
             if (IsAutomaticRecordingEnabled(this.settings) && !this.autoRecordingPausedByManualStop && this.HasEnoughPlayersToAutoRecord())
             {
                 this.startRequested = true;
@@ -879,15 +910,18 @@ namespace PuckReplayMod
             if (wasManualRecording)
             {
                 this.autoRecordingPausedByManualStop = true;
+                this.waitingForAutomaticGameRestart = false;
                 ReplayModLog.Info("Manual recording stopped at game end.");
                 return;
             }
 
-            if (IsAutomaticRecordingEnabled(this.settings) && !this.isRecordingSuppressed && !this.autoRecordingPausedByManualStop && this.HasEnoughPlayersToAutoRecord())
+            if (IsAutomaticRecordingEnabled(this.settings) && !this.isRecordingSuppressed && !this.autoRecordingPausedByManualStop)
             {
-                this.startRequested = true;
-                this.startReason = "new game split";
-                ReplayModLog.Info("Queued next automatic recording after game-end split.");
+                this.waitingForAutomaticGameRestart = true;
+                this.startRequested = false;
+                this.startRequestedInstantReplay = false;
+                this.startReason = null;
+                ReplayModLog.Info("Automatic recording is waiting for the next game to start after game-end split.");
             }
         }
 
@@ -921,9 +955,51 @@ namespace PuckReplayMod
                     gameState.Phase == "Warmup");
         }
 
+        private static bool IsAutomaticRestartState(GameStatePayload gameState)
+        {
+            if (gameState == null || gameState.Period <= 0 || string.IsNullOrEmpty(gameState.Phase))
+            {
+                return false;
+            }
+
+            return gameState.Phase == "PreGame" || IsInGameState(gameState);
+        }
+
+        private void QueueAutomaticRecordingAfterGameEnd(GameStatePayload gameState)
+        {
+            if (!this.waitingForAutomaticGameRestart)
+            {
+                return;
+            }
+
+            if (!IsAutomaticRestartState(gameState))
+            {
+                return;
+            }
+
+            if (!IsAutomaticRecordingEnabled(this.settings) ||
+                this.isRecordingSuppressed ||
+                this.autoRecordingPausedByManualStop ||
+                !this.HasEnoughPlayersToAutoRecord())
+            {
+                return;
+            }
+
+            this.waitingForAutomaticGameRestart = false;
+            this.startRequested = true;
+            this.startRequestedInstantReplay = false;
+            this.startReason = "next game started after split";
+            ReplayModLog.Info("Queued automatic recording for next game after game-end split.");
+        }
+
         private void PollAutomaticRecordingThreshold()
         {
             if (this.startRequested || this.isRecordingSuppressed || this.autoRecordingPausedByManualStop)
+            {
+                return;
+            }
+
+            if (this.waitingForAutomaticGameRestart && !IsAutomaticRestartState(this.lastObservedGameState))
             {
                 return;
             }
@@ -945,12 +1021,13 @@ namespace PuckReplayMod
 
             this.startRequested = true;
             this.startRequestedInstantReplay = false;
-            this.startReason = "minimum player threshold reached";
+            this.startReason = this.waitingForAutomaticGameRestart ? "next game started after split" : "minimum player threshold reached";
+            this.waitingForAutomaticGameRestart = false;
         }
 
         private void PollInstantReplayStart()
         {
-            if (this.IsRecording || this.startRequested || this.isRecordingSuppressed)
+            if (this.IsRecording || this.startRequested || this.isRecordingSuppressed || this.waitingForAutomaticGameRestart)
             {
                 return;
             }
