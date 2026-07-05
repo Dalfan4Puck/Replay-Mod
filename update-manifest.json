@@ -1,9 +1,14 @@
 {
-  "latestVersion": "0.1.5",
-  "minimumRecommendedVersion": "0.1.5",
+  "latestVersion": "0.2.0",
+  "minimumRecommendedVersion": "0.2.0",
   "downloadUrl": "https://steamcommunity.com/sharedfiles/filedetails/?id=3726818657",
-  "notes": "- Added chunked replay writing to reduce end-of-match save hangs on larger recordings.\n- Added 30-second keyframes and faster seek paths for large timeline jumps.\n- Added lazy chunk loading so long replays can start playback and continue loading ranges as needed.\n- Added best-effort recovery tools for unfinished temp recordings after crashes or force closes.\n- Added an Advanced tester option to compare fast keyframe seeking against the fallback seek path.\n- Improved replay storage, loading, and seeking internals while preserving exact recorded replay data.",
+  "notes": "- Added lossless replay file-size optimizations: Deflate chunk compression, per-chunk checksums, and transform-frame delta encoding.\n- Enabled compression and delta encoding by default for new recordings while preserving exact recorded replay data.\n- Added replay compression badges plus individual and library-wide Optimize actions with progress, cancel support, and a backup warning.\n- Added modifier-aware hotkeys with Ctrl, Alt, and Shift combinations, duplicate binding warnings, and safer default hotkeys that avoid Puck's hidden F5-F8 debug bindings.\n- Cleaned up deprecated settings controls and clarified the Recording, Playback, Display / Interface, and Hotkeys sections.\n- Fixed automatic Save When Game Ends behavior for multi-game server sessions so Replay Mod waits for the next real game start instead of recording postgame/warmup fragments.",
   "releases": [
+    {
+      "version": "0.2.0",
+      "date": "2026-07-05",
+      "notes": "- Added lossless replay file-size optimizations: Deflate chunk compression, per-chunk checksums, and transform-frame delta encoding.\n- Enabled compression and delta encoding by default for new recordings while preserving exact recorded replay data.\n- Added replay compression badges plus individual and library-wide Optimize actions with progress, cancel support, and a backup warning.\n- Added modifier-aware hotkeys with Ctrl, Alt, and Shift combinations, duplicate binding warnings, and safer default hotkeys that avoid Puck's hidden F5-F8 debug bindings.\n- Cleaned up deprecated settings controls and clarified the Recording, Playback, Display / Interface, and Hotkeys sections.\n- Fixed automatic Save When Game Ends behavior for multi-game server sessions so Replay Mod waits for the next real game start instead of recording postgame/warmup fragments."
+    },
     {
       "version": "0.1.5",
       "date": "2026-05-23",

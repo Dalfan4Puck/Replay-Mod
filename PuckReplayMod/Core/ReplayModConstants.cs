@@ -4,7 +4,7 @@ namespace PuckReplayMod
     {
         public const string ModName = "Replay Mod";
         public const string ModGuid = "puck.replaymod.client";
-        public const string ModVersion = "0.1.5";
+        public const string ModVersion = "0.2.0";
         public const string TargetGameVersion = "897";
         public const string ReplayFileExtension = ".puckreplay";
         public const string ReplaySummaryFileSuffix = ".summary.json";
