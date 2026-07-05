@@ -49,6 +49,8 @@ namespace PuckReplayMod
         public bool SaveOnDisconnect = true;
         public bool SplitRecordingsByGameEnd = false;
         public int CaptureTickRate = 30;
+        public bool CompressNewRecordings = true;
+        public bool UseDeltaTransformEncoding = true;
         public int MinimumPlayersToAutoRecord = 1;
         public int StorageLimitMb = 2048;
         public int MinimumReplayLengthSeconds = 10;
@@ -103,6 +105,8 @@ namespace PuckReplayMod
                 SaveOnDisconnect = saveOnDisconnect,
                 SplitRecordingsByGameEnd = splitRecordingsByGameEnd,
                 CaptureTickRate = Mathf.Clamp(PlayerPrefs.GetInt(Prefix + "CaptureTickRate", 30), 5, 120),
+                CompressNewRecordings = PlayerPrefs.GetInt(Prefix + "CompressNewRecordings", 1) == 1,
+                UseDeltaTransformEncoding = PlayerPrefs.GetInt(Prefix + "UseDeltaTransformEncoding", 1) == 1,
                 MinimumPlayersToAutoRecord = Mathf.Clamp(PlayerPrefs.GetInt(Prefix + "MinimumPlayersToAutoRecord", 1), 1, 64),
                 StorageLimitMb = Mathf.Max(0, PlayerPrefs.GetInt(Prefix + "StorageLimitMb", 2048)),
                 MinimumReplayLengthSeconds = Mathf.Max(0, PlayerPrefs.GetInt(Prefix + "MinimumReplayLengthSeconds", 10)),
@@ -185,6 +189,8 @@ namespace PuckReplayMod
             PlayerPrefs.SetInt(Prefix + "SaveOnDisconnect", this.SaveOnDisconnect ? 1 : 0);
             PlayerPrefs.SetInt(Prefix + "SplitRecordingsByGameEnd", this.SplitRecordingsByGameEnd ? 1 : 0);
             PlayerPrefs.SetInt(Prefix + "CaptureTickRate", Mathf.Clamp(this.CaptureTickRate, 5, 120));
+            PlayerPrefs.SetInt(Prefix + "CompressNewRecordings", this.CompressNewRecordings ? 1 : 0);
+            PlayerPrefs.SetInt(Prefix + "UseDeltaTransformEncoding", this.UseDeltaTransformEncoding ? 1 : 0);
             PlayerPrefs.SetInt(Prefix + "MinimumPlayersToAutoRecord", Mathf.Clamp(this.MinimumPlayersToAutoRecord, 1, 64));
             PlayerPrefs.SetInt(Prefix + "StorageLimitMb", Mathf.Max(0, this.StorageLimitMb));
             PlayerPrefs.SetInt(Prefix + "MinimumReplayLengthSeconds", Mathf.Max(0, this.MinimumReplayLengthSeconds));

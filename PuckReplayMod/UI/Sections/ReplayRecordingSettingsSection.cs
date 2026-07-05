@@ -93,6 +93,36 @@ namespace PuckReplayMod
                 ui.Settings.CaptureTickRate = Mathf.Clamp(parsed, 5, 120);
                 ui.SaveSettings();
             }));
+
+            parent.Add(CreateToggleRow(
+                "Compress new recordings",
+                "Uses fast Deflate compression for newly recorded replay chunks. This is lossless and can reduce file size, but may add CPU work while recording. Changes apply after the current recording stops.",
+                ui.Settings.CompressNewRecordings,
+                out _,
+                delegate(bool value)
+            {
+                ui.Settings.CompressNewRecordings = value;
+                ui.SaveSettings();
+                if (ui.Recorder.IsRecording)
+                {
+                    ReplayModLog.Info("Recording compression changes apply after the current recording stops.");
+                }
+            }));
+
+            parent.Add(CreateToggleRow(
+                "Use delta encoding",
+                "Stores repeated transform data more compactly inside each replay chunk. This is lossless, keeps chunks independently seekable, and falls back to raw chunk storage when delta encoding is not smaller. Changes apply after the current recording stops.",
+                ui.Settings.UseDeltaTransformEncoding,
+                out _,
+                delegate(bool value)
+            {
+                ui.Settings.UseDeltaTransformEncoding = value;
+                ui.SaveSettings();
+                if (ui.Recorder.IsRecording)
+                {
+                    ReplayModLog.Info("Recording delta encoding changes apply after the current recording stops.");
+                }
+            }));
         }
 
         private static VisualElement CreateToggleRow(string labelText, string tooltip, bool value, out Toggle toggle, Action<bool> onChanged)

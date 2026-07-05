@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 using UnityEngine;
@@ -76,6 +77,21 @@ namespace PuckReplayMod
         private float playbackDropdownInteractionUntil;
         private float nextPlaybackUiDebugRealtime;
         private Task<ReplayUpdateCheckResult> updateCheckTask;
+        private Task<ReplayOptimizationResult> optimizationTask;
+        private CancellationTokenSource optimizationCancellation;
+        private readonly object optimizationProgressLock = new object();
+        private ReplayOptimizationProgress optimizationProgress;
+        private bool optimizationProgressFinished;
+        private bool optimizationProgressIsError;
+        private ReplayOptimizationResult optimizationCompletedResult;
+        private VisualElement optimizeAllConfirmationOverlay;
+        private VisualElement optimizationOverlay;
+        private Label optimizationTitleLabel;
+        private Label optimizationStatusLabel;
+        private Label optimizationDetailLabel;
+        private VisualElement optimizationProgressFill;
+        private Button optimizationCancelButton;
+        private Button optimizationCloseButton;
         private Label updateStatusLabel;
         private Label updatePatchNotesLabel;
         private Button updateBadgeButton;
@@ -191,6 +207,23 @@ namespace PuckReplayMod
             this.playbackGameSegments.Clear();
             this.playbackGameSegmentHighlights.Clear();
             this.selectedPlaybackGameChoice = "Full replay";
+            if (this.optimizationCancellation != null)
+            {
+                this.optimizationCancellation.Cancel();
+                this.optimizationCancellation = null;
+            }
+
+            this.optimizationTask = null;
+            this.optimizationProgress = null;
+            this.optimizationCompletedResult = null;
+            this.optimizeAllConfirmationOverlay = null;
+            this.optimizationOverlay = null;
+            this.optimizationTitleLabel = null;
+            this.optimizationStatusLabel = null;
+            this.optimizationDetailLabel = null;
+            this.optimizationProgressFill = null;
+            this.optimizationCancelButton = null;
+            this.optimizationCloseButton = null;
             this.ReplayList = null;
             this.StorageLabel = null;
             this.StorageUsageLabel = null;
@@ -225,6 +258,7 @@ namespace PuckReplayMod
             this.ApplyCaptureModeVisibility();
             this.TickReplayLibraryIndex();
             this.PollUpdateCheck();
+            this.PollOptimizationTask();
         }
 
         internal bool IsPlaybackUiInputActive
@@ -495,6 +529,561 @@ namespace PuckReplayMod
             }
         }
 
+        internal void OptimizeReplay(ReplayFileSummary replay)
+        {
+            if (replay == null || string.IsNullOrEmpty(replay.FilePath))
+            {
+                return;
+            }
+
+            if (this.recorder != null && this.recorder.IsRecording)
+            {
+                this.SetReplayLibraryStatus("Stop recording before optimizing replay files.", true);
+                this.RefreshReplayList();
+                return;
+            }
+
+            if (this.playback != null && this.playback.IsPlaybackActive)
+            {
+                this.SetReplayLibraryStatus("Exit replay playback before optimizing replay files.", true);
+                this.RefreshReplayList();
+                return;
+            }
+
+            if (this.IsOptimizationRunning())
+            {
+                this.RefreshReplayList();
+                return;
+            }
+
+            string filePath = replay.FilePath;
+            string fileName = replay.FileName;
+            this.StartOptimizationTask("Optimizing Replay", fileName, delegate(Action<ReplayOptimizationProgress> progress, CancellationToken cancellationToken)
+            {
+                return this.storage.OptimizeReplay(filePath, progress, cancellationToken);
+            });
+        }
+
+        internal void OptimizeAllReplays()
+        {
+            if (this.recorder != null && this.recorder.IsRecording)
+            {
+                this.SetReplayLibraryStatus("Stop recording before optimizing replay files.", true);
+                return;
+            }
+
+            if (this.playback != null && this.playback.IsPlaybackActive)
+            {
+                this.SetReplayLibraryStatus("Exit replay playback before optimizing replay files.", true);
+                return;
+            }
+
+            if (this.IsOptimizationRunning())
+            {
+                return;
+            }
+
+            this.ShowOptimizeAllConfirmation();
+        }
+
+        private void StartOptimizeAllReplays()
+        {
+            this.HideOptimizeAllConfirmation();
+            if (this.recorder != null && this.recorder.IsRecording)
+            {
+                this.SetReplayLibraryStatus("Stop recording before optimizing replay files.", true);
+                return;
+            }
+
+            if (this.playback != null && this.playback.IsPlaybackActive)
+            {
+                this.SetReplayLibraryStatus("Exit replay playback before optimizing replay files.", true);
+                return;
+            }
+
+            if (this.IsOptimizationRunning())
+            {
+                return;
+            }
+
+            this.StartOptimizationTask("Optimizing Replay Library", "Preparing replay optimization...", delegate(Action<ReplayOptimizationProgress> progress, CancellationToken cancellationToken)
+            {
+                return this.storage.OptimizeAllReplays(progress, cancellationToken);
+            });
+        }
+
+        private void ShowOptimizeAllConfirmation()
+        {
+            if (this.managerPanel == null)
+            {
+                this.StartOptimizeAllReplays();
+                return;
+            }
+
+            this.HideOptimizeAllConfirmation();
+
+            this.optimizeAllConfirmationOverlay = new VisualElement();
+            this.optimizeAllConfirmationOverlay.style.position = Position.Absolute;
+            this.optimizeAllConfirmationOverlay.style.left = 0f;
+            this.optimizeAllConfirmationOverlay.style.right = 0f;
+            this.optimizeAllConfirmationOverlay.style.top = 0f;
+            this.optimizeAllConfirmationOverlay.style.bottom = 0f;
+            this.optimizeAllConfirmationOverlay.style.alignItems = Align.Center;
+            this.optimizeAllConfirmationOverlay.style.justifyContent = Justify.Center;
+            this.optimizeAllConfirmationOverlay.style.backgroundColor = new Color(0f, 0f, 0f, 0.58f);
+            this.optimizeAllConfirmationOverlay.pickingMode = PickingMode.Position;
+
+            VisualElement dialog = new VisualElement();
+            dialog.style.width = 520f;
+            dialog.style.maxWidth = new StyleLength(new Length(86f, LengthUnit.Percent));
+            dialog.style.backgroundColor = new Color(0.11f, 0.11f, 0.11f, 1f);
+            dialog.style.paddingLeft = 18f;
+            dialog.style.paddingRight = 18f;
+            dialog.style.paddingTop = 16f;
+            dialog.style.paddingBottom = 16f;
+            dialog.style.borderTopLeftRadius = 6f;
+            dialog.style.borderTopRightRadius = 6f;
+            dialog.style.borderBottomLeftRadius = 6f;
+            dialog.style.borderBottomRightRadius = 6f;
+
+            Label title = ReplayUiTools.CreateConfigurationLabel("Optimize All Replays?");
+            title.style.fontSize = 18f;
+            title.style.color = Color.white;
+            title.style.marginBottom = 8f;
+            dialog.Add(title);
+
+            Label warning = ReplayUiTools.CreateConfigurationLabel(
+                "Replay optimization rewrites saved replay files using slower post-recording compression. It is designed to keep the original file until the optimized file is ready, but you should back up important replays before running a large batch.\n\n" +
+                "If anything looks wrong afterward, keep the original backup and let us know which replay file caused trouble.");
+            warning.style.whiteSpace = WhiteSpace.Normal;
+            warning.style.color = ReplayUiTools.MutedTextColor;
+            warning.style.marginBottom = 14f;
+            dialog.Add(warning);
+
+            VisualElement actionRow = new VisualElement();
+            actionRow.style.flexDirection = FlexDirection.Row;
+            actionRow.style.justifyContent = Justify.FlexEnd;
+            dialog.Add(actionRow);
+
+            Button openFolderButton = ReplayUiTools.CreateButton("OPEN REPLAY FOLDER", this.OpenReplayFolder);
+            openFolderButton.style.marginRight = 8f;
+            actionRow.Add(openFolderButton);
+
+            Button cancelButton = ReplayUiTools.CreateButton("CANCEL", this.HideOptimizeAllConfirmation);
+            cancelButton.style.marginRight = 8f;
+            actionRow.Add(cancelButton);
+
+            Button confirmButton = ReplayUiTools.CreateButton("OPTIMIZE ALL", this.StartOptimizeAllReplays);
+            actionRow.Add(confirmButton);
+
+            this.optimizeAllConfirmationOverlay.Add(dialog);
+            this.managerPanel.Add(this.optimizeAllConfirmationOverlay);
+        }
+
+        private void HideOptimizeAllConfirmation()
+        {
+            if (this.optimizeAllConfirmationOverlay != null && this.optimizeAllConfirmationOverlay.parent != null)
+            {
+                this.optimizeAllConfirmationOverlay.parent.Remove(this.optimizeAllConfirmationOverlay);
+            }
+
+            this.optimizeAllConfirmationOverlay = null;
+        }
+
+        private bool IsOptimizationRunning()
+        {
+            if (this.optimizationTask != null && !this.optimizationTask.IsCompleted)
+            {
+                this.SetReplayLibraryStatus("Replay optimization is already running.", true);
+                this.ShowOptimizationOverlay("Optimizing Replays", "Replay optimization is already running...");
+                return true;
+            }
+
+            return false;
+        }
+
+        private void StartOptimizationTask(string title, string initialMessage, Func<Action<ReplayOptimizationProgress>, CancellationToken, ReplayOptimizationResult> action)
+        {
+            if (action == null)
+            {
+                return;
+            }
+
+            lock (this.optimizationProgressLock)
+            {
+                this.optimizationProgress = new ReplayOptimizationProgress
+                {
+                    FoundCount = 1,
+                    ProcessedCount = 0,
+                    Message = initialMessage ?? "Preparing replay optimization..."
+                };
+                this.optimizationCompletedResult = null;
+                this.optimizationProgressFinished = false;
+                this.optimizationProgressIsError = false;
+            }
+
+            if (this.optimizationCancellation != null)
+            {
+                this.optimizationCancellation.Cancel();
+            }
+
+            this.optimizationCancellation = new CancellationTokenSource();
+            this.ShowOptimizationOverlay(title, initialMessage);
+            CancellationToken cancellationToken = this.optimizationCancellation.Token;
+            this.optimizationTask = Task.Run(delegate
+            {
+                return action(this.StoreOptimizationProgress, cancellationToken);
+            });
+        }
+
+        private void StoreOptimizationProgress(ReplayOptimizationProgress progress)
+        {
+            lock (this.optimizationProgressLock)
+            {
+                this.optimizationProgress = progress != null ? progress.Clone() : null;
+            }
+        }
+
+        private void PollOptimizationTask()
+        {
+            if (this.optimizationTask == null)
+            {
+                return;
+            }
+
+            this.RefreshOptimizationOverlay();
+            if (!this.optimizationTask.IsCompleted || this.optimizationProgressFinished)
+            {
+                return;
+            }
+
+            ReplayOptimizationResult result = null;
+            bool isError = false;
+            string message;
+            try
+            {
+                result = this.optimizationTask.Result;
+                message = this.FormatOptimizationResult(result);
+            }
+            catch (Exception exception)
+            {
+                isError = true;
+                message = "Replay optimization failed: " + this.GetTaskExceptionMessage(exception);
+                ReplayModLog.Warning(message);
+            }
+
+            lock (this.optimizationProgressLock)
+            {
+                this.optimizationCompletedResult = result;
+                this.optimizationProgressFinished = true;
+                this.optimizationProgressIsError = isError || (result != null && result.FailedCount > 0);
+            }
+
+            this.SetReplayLibraryStatus(message, this.optimizationProgressIsError);
+            this.RefreshLibraryText();
+            this.RefreshReplayList();
+            this.RefreshStorageUsage();
+            this.RefreshOptimizationOverlay();
+            this.optimizationTask = null;
+            if (this.optimizationCancellation != null)
+            {
+                this.optimizationCancellation.Dispose();
+                this.optimizationCancellation = null;
+            }
+        }
+
+        private string FormatOptimizationResult(ReplayOptimizationResult result)
+        {
+            result = result ?? new ReplayOptimizationResult();
+            long savedBytes = Math.Max(0L, result.OriginalBytes - result.OptimizedBytes);
+            string prefix = result.Canceled ? "Optimization canceled. " : string.Empty;
+            string message = prefix + "Optimized " + result.OptimizedCount + " replay" + (result.OptimizedCount == 1 ? string.Empty : "s") +
+                ", skipped " + result.SkippedCount +
+                (result.FailedCount > 0 ? ", failed " + result.FailedCount : string.Empty) +
+                ". Saved " + ReplayUiTools.FormatBytes(savedBytes) + ".";
+            if (result.Errors != null && result.Errors.Count > 0)
+            {
+                message += " " + result.Errors[0];
+            }
+
+            return message;
+        }
+
+        private string GetTaskExceptionMessage(Exception exception)
+        {
+            AggregateException aggregateException = exception as AggregateException;
+            if (aggregateException != null && aggregateException.InnerExceptions != null && aggregateException.InnerExceptions.Count > 0)
+            {
+                return aggregateException.InnerExceptions[0].Message;
+            }
+
+            return exception != null ? exception.Message : "Unknown error.";
+        }
+
+        private void RequestOptimizationCancel()
+        {
+            if (this.optimizationCancellation == null || this.optimizationCancellation.IsCancellationRequested)
+            {
+                return;
+            }
+
+            this.optimizationCancellation.Cancel();
+            lock (this.optimizationProgressLock)
+            {
+                if (this.optimizationProgress != null)
+                {
+                    this.optimizationProgress.Canceled = true;
+                    this.optimizationProgress.Message = "Canceling after the current safe checkpoint...";
+                }
+            }
+
+            if (this.optimizationCancelButton != null)
+            {
+                this.optimizationCancelButton.text = "CANCELING...";
+                this.optimizationCancelButton.SetEnabled(false);
+            }
+
+            this.RefreshOptimizationOverlay();
+        }
+
+        private void ShowOptimizationOverlay(string title, string initialMessage)
+        {
+            if (this.managerPanel == null)
+            {
+                return;
+            }
+
+            if (this.optimizationOverlay == null || this.optimizationOverlay.parent == null)
+            {
+                this.CreateOptimizationOverlay();
+            }
+
+            if (this.optimizationTitleLabel != null)
+            {
+                this.optimizationTitleLabel.text = title ?? "Optimizing Replays";
+            }
+
+            if (this.optimizationStatusLabel != null)
+            {
+                this.optimizationStatusLabel.text = initialMessage ?? "Preparing replay optimization...";
+                this.optimizationStatusLabel.style.color = Color.white;
+            }
+
+            if (this.optimizationDetailLabel != null)
+            {
+                this.optimizationDetailLabel.text = "Please keep Puck open while replay files are being rewritten.";
+            }
+
+            if (this.optimizationProgressFill != null)
+            {
+                this.optimizationProgressFill.style.width = new StyleLength(new Length(0f, LengthUnit.Percent));
+            }
+
+            if (this.optimizationCloseButton != null)
+            {
+                this.optimizationCloseButton.style.display = DisplayStyle.None;
+            }
+
+            if (this.optimizationCancelButton != null)
+            {
+                this.optimizationCancelButton.text = "CANCEL";
+                this.optimizationCancelButton.SetEnabled(true);
+                this.optimizationCancelButton.style.display = DisplayStyle.Flex;
+            }
+
+            this.optimizationOverlay.style.display = DisplayStyle.Flex;
+        }
+
+        private void CreateOptimizationOverlay()
+        {
+            if (this.managerPanel == null)
+            {
+                return;
+            }
+
+            this.HideOptimizationOverlay();
+            this.optimizationOverlay = new VisualElement();
+            this.optimizationOverlay.style.position = Position.Absolute;
+            this.optimizationOverlay.style.left = 0f;
+            this.optimizationOverlay.style.right = 0f;
+            this.optimizationOverlay.style.top = 0f;
+            this.optimizationOverlay.style.bottom = 0f;
+            this.optimizationOverlay.style.alignItems = Align.Center;
+            this.optimizationOverlay.style.justifyContent = Justify.Center;
+            this.optimizationOverlay.style.backgroundColor = new Color(0f, 0f, 0f, 0.58f);
+            this.optimizationOverlay.pickingMode = PickingMode.Position;
+
+            VisualElement dialog = new VisualElement();
+            dialog.style.width = 460f;
+            dialog.style.maxWidth = new StyleLength(new Length(82f, LengthUnit.Percent));
+            dialog.style.backgroundColor = new Color(0.11f, 0.11f, 0.11f, 1f);
+            dialog.style.paddingLeft = 18f;
+            dialog.style.paddingRight = 18f;
+            dialog.style.paddingTop = 16f;
+            dialog.style.paddingBottom = 16f;
+            dialog.style.borderTopLeftRadius = 6f;
+            dialog.style.borderTopRightRadius = 6f;
+            dialog.style.borderBottomLeftRadius = 6f;
+            dialog.style.borderBottomRightRadius = 6f;
+
+            this.optimizationTitleLabel = ReplayUiTools.CreateConfigurationLabel("Optimizing Replays");
+            this.optimizationTitleLabel.style.fontSize = 18f;
+            this.optimizationTitleLabel.style.color = Color.white;
+            this.optimizationTitleLabel.style.marginBottom = 8f;
+            dialog.Add(this.optimizationTitleLabel);
+
+            this.optimizationStatusLabel = ReplayUiTools.CreateConfigurationLabel("Preparing replay optimization...");
+            this.optimizationStatusLabel.style.color = Color.white;
+            this.optimizationStatusLabel.style.marginBottom = 8f;
+            this.optimizationStatusLabel.style.whiteSpace = WhiteSpace.Normal;
+            dialog.Add(this.optimizationStatusLabel);
+
+            VisualElement progressTrack = new VisualElement();
+            progressTrack.style.height = 12f;
+            progressTrack.style.backgroundColor = new Color(0.25f, 0.25f, 0.25f, 1f);
+            progressTrack.style.marginBottom = 8f;
+            progressTrack.style.overflow = Overflow.Hidden;
+            progressTrack.style.borderTopLeftRadius = 4f;
+            progressTrack.style.borderTopRightRadius = 4f;
+            progressTrack.style.borderBottomLeftRadius = 4f;
+            progressTrack.style.borderBottomRightRadius = 4f;
+            dialog.Add(progressTrack);
+
+            this.optimizationProgressFill = new VisualElement();
+            this.optimizationProgressFill.style.height = new StyleLength(new Length(100f, LengthUnit.Percent));
+            this.optimizationProgressFill.style.width = new StyleLength(new Length(0f, LengthUnit.Percent));
+            this.optimizationProgressFill.style.backgroundColor = new Color(0.48f, 0.84f, 0.54f, 1f);
+            progressTrack.Add(this.optimizationProgressFill);
+
+            this.optimizationDetailLabel = ReplayUiTools.CreateConfigurationLabel("Please keep Puck open while replay files are being rewritten.");
+            this.optimizationDetailLabel.style.color = ReplayUiTools.MutedTextColor;
+            this.optimizationDetailLabel.style.fontSize = 12f;
+            this.optimizationDetailLabel.style.whiteSpace = WhiteSpace.Normal;
+            this.optimizationDetailLabel.style.marginBottom = 12f;
+            dialog.Add(this.optimizationDetailLabel);
+
+            VisualElement actionRow = new VisualElement();
+            actionRow.style.flexDirection = FlexDirection.Row;
+            actionRow.style.justifyContent = Justify.FlexEnd;
+            dialog.Add(actionRow);
+
+            this.optimizationCancelButton = ReplayUiTools.CreateButton("CANCEL", this.RequestOptimizationCancel);
+            this.optimizationCancelButton.style.marginRight = 8f;
+            actionRow.Add(this.optimizationCancelButton);
+
+            this.optimizationCloseButton = ReplayUiTools.CreateButton("CLOSE", this.HideOptimizationOverlay);
+            this.optimizationCloseButton.style.display = DisplayStyle.None;
+            actionRow.Add(this.optimizationCloseButton);
+
+            this.optimizationOverlay.Add(dialog);
+            this.managerPanel.Add(this.optimizationOverlay);
+        }
+
+        private void RefreshOptimizationOverlay()
+        {
+            if (this.optimizationOverlay == null || this.optimizationOverlay.parent == null)
+            {
+                return;
+            }
+
+            ReplayOptimizationProgress progress;
+            ReplayOptimizationResult completedResult;
+            bool finished;
+            bool isError;
+            lock (this.optimizationProgressLock)
+            {
+                progress = this.optimizationProgress != null ? this.optimizationProgress.Clone() : null;
+                completedResult = this.optimizationCompletedResult;
+                finished = this.optimizationProgressFinished;
+                isError = this.optimizationProgressIsError;
+            }
+
+            int foundCount = progress != null ? Math.Max(0, progress.FoundCount) : 0;
+            int processedCount = progress != null ? Math.Max(0, progress.ProcessedCount) : 0;
+            bool canceled = (progress != null && progress.Canceled) || (completedResult != null && completedResult.Canceled);
+            float percent = foundCount > 0 ? Mathf.Clamp01(processedCount / (float)foundCount) * 100f : (finished ? 100f : 0f);
+            if (finished)
+            {
+                percent = 100f;
+            }
+
+            if (this.optimizationProgressFill != null)
+            {
+                this.optimizationProgressFill.style.width = new StyleLength(new Length(percent, LengthUnit.Percent));
+                this.optimizationProgressFill.style.backgroundColor = new StyleColor(isError ? new Color(0.78f, 0.18f, 0.14f, 1f) : new Color(0.48f, 0.84f, 0.54f, 1f));
+            }
+
+            if (this.optimizationStatusLabel != null)
+            {
+                this.optimizationStatusLabel.text = finished ? this.FormatOptimizationResult(completedResult) : (progress != null ? progress.Message : "Optimizing replay files...");
+                this.optimizationStatusLabel.style.color = isError ? new Color(1f, 0.62f, 0.55f, 1f) : (canceled ? new Color(1f, 0.86f, 0.42f, 1f) : Color.white);
+            }
+
+            if (this.optimizationDetailLabel != null)
+            {
+                long originalBytes = progress != null ? progress.OriginalBytes : 0L;
+                long optimizedBytes = progress != null ? progress.OptimizedBytes : 0L;
+                if (finished && completedResult != null)
+                {
+                    originalBytes = completedResult.OriginalBytes;
+                    optimizedBytes = completedResult.OptimizedBytes;
+                    processedCount = completedResult.FoundCount;
+                    foundCount = completedResult.FoundCount;
+                }
+
+                long savedBytes = Math.Max(0L, originalBytes - optimizedBytes);
+                string current = progress != null && !string.IsNullOrEmpty(progress.CurrentFileName) && !finished
+                    ? "\nCurrent: " + progress.CurrentFileName
+                    : string.Empty;
+                int optimizedCount = progress != null ? progress.OptimizedCount : 0;
+                int skippedCount = progress != null ? progress.SkippedCount : 0;
+                int failedCount = progress != null ? progress.FailedCount : 0;
+                if (finished && completedResult != null)
+                {
+                    optimizedCount = completedResult.OptimizedCount;
+                    skippedCount = completedResult.SkippedCount;
+                    failedCount = completedResult.FailedCount;
+                }
+
+                this.optimizationDetailLabel.text =
+                    "Processed: " + processedCount + " / " + foundCount +
+                    "\nOptimized: " + optimizedCount + "    Skipped: " + skippedCount + "    Failed: " + failedCount +
+                    "\nSaved so far: " + ReplayUiTools.FormatBytes(savedBytes) +
+                    current;
+            }
+
+            if (this.optimizationCloseButton != null)
+            {
+                this.optimizationCloseButton.style.display = finished ? DisplayStyle.Flex : DisplayStyle.None;
+            }
+
+            if (this.optimizationCancelButton != null)
+            {
+                this.optimizationCancelButton.style.display = finished ? DisplayStyle.None : DisplayStyle.Flex;
+                if (canceled && !finished)
+                {
+                    this.optimizationCancelButton.text = "CANCELING...";
+                    this.optimizationCancelButton.SetEnabled(false);
+                }
+            }
+        }
+
+        private void HideOptimizationOverlay()
+        {
+            if (this.optimizationOverlay != null && this.optimizationOverlay.parent != null)
+            {
+                this.optimizationOverlay.parent.Remove(this.optimizationOverlay);
+            }
+
+            this.optimizationOverlay = null;
+            this.optimizationTitleLabel = null;
+            this.optimizationStatusLabel = null;
+            this.optimizationDetailLabel = null;
+            this.optimizationProgressFill = null;
+            this.optimizationCancelButton = null;
+            this.optimizationCloseButton = null;
+        }
+
         internal void OpenReplayLocation(ReplayFileSummary replay)
         {
             if (replay == null || string.IsNullOrEmpty(replay.FilePath))
@@ -623,6 +1212,11 @@ namespace PuckReplayMod
         internal void OpenExportsFolder()
         {
             this.OpenFolder(this.storage.ExportsDirectory);
+        }
+
+        internal void OpenReplayFolder()
+        {
+            this.OpenFolder(this.storage.ReplaysDirectory);
         }
 
         private void OpenFolder(string folderPath)

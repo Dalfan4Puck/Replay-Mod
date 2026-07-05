@@ -337,6 +337,10 @@ namespace PuckReplayMod
                 "All",
                 "Favorites",
                 "Imported",
+                "Uncompressed",
+                "Compressed",
+                "Optimized",
+                "Mixed compression",
                 "Current format",
                 "Older format",
                 "Needs reindex",
@@ -424,6 +428,14 @@ namespace PuckReplayMod
                     return replay.IsFavorite;
                 case "Imported":
                     return replay.IsImported;
+                case "Uncompressed":
+                    return string.Equals(replay.CompressionProfile, "Uncompressed", StringComparison.OrdinalIgnoreCase);
+                case "Compressed":
+                    return string.Equals(replay.CompressionProfile, "Compressed", StringComparison.OrdinalIgnoreCase);
+                case "Optimized":
+                    return string.Equals(replay.CompressionProfile, "Optimized", StringComparison.OrdinalIgnoreCase);
+                case "Mixed compression":
+                    return string.Equals(replay.CompressionProfile, "Mixed", StringComparison.OrdinalIgnoreCase);
                 case "Current format":
                     return badge.Text == "CURRENT";
                 case "Older format":
@@ -474,6 +486,7 @@ namespace PuckReplayMod
             AppendSearchValue(builder, replay.ReplayContainerVersion.ToString());
             AppendSearchValue(builder, replay.ReplayFormatVersion.ToString());
             AppendSearchValue(builder, GetCompatibilityBadge(replay).Text);
+            AppendSearchValue(builder, replay.CompressionProfile);
             AppendSearchValue(builder, FormatDuration(replay.DurationSeconds));
             AppendSearchValue(builder, ReplayUiTools.FormatBytes(replay.SizeBytes));
             AppendSearchValue(builder, replay.SizeBytes.ToString());
@@ -683,6 +696,12 @@ namespace PuckReplayMod
                 titleRow.Add(CreateSourceBadge("IMPORTED", GetImportedTooltip(replay)));
             }
 
+            CompressionBadge compressionBadge = GetCompressionBadge(replay);
+            if (!string.IsNullOrEmpty(compressionBadge.Text))
+            {
+                titleRow.Add(CreateCompressionBadge(compressionBadge));
+            }
+
             string date = replay.LastWriteUtc.ToLocalTime().ToString("MM/dd/yyyy HH:mm");
             string duration = replay.IsMetadataComplete ? FormatDuration(replay.DurationSeconds) : "Indexing...";
             string sourceName = string.IsNullOrEmpty(replay.DisplayName) ? string.Empty : "    " + GetServerTitle(replay);
@@ -773,6 +792,53 @@ namespace PuckReplayMod
             return label;
         }
 
+        private static Label CreateCompressionBadge(CompressionBadge badge)
+        {
+            Label label = new Label(badge.Text);
+            label.tooltip = badge.Tooltip;
+            label.style.fontSize = 10f;
+            label.style.color = badge.TextColor;
+            label.style.backgroundColor = badge.BackgroundColor;
+            label.style.marginLeft = 6f;
+            label.style.paddingLeft = 5f;
+            label.style.paddingRight = 5f;
+            label.style.paddingTop = 1f;
+            label.style.paddingBottom = 1f;
+            label.style.unityTextAlign = TextAnchor.MiddleCenter;
+            label.style.flexShrink = 0f;
+            return label;
+        }
+
+        private static CompressionBadge GetCompressionBadge(ReplayFileSummary replay)
+        {
+            if (replay == null || string.IsNullOrEmpty(replay.CompressionProfile) || replay.CompressionProfile == "Unknown")
+            {
+                return new CompressionBadge(string.Empty, string.Empty, Color.white, Color.clear);
+            }
+
+            string detail = replay.ChunkCount > 0
+                ? replay.CompressedChunkCount + "/" + replay.ChunkCount + " chunks compressed"
+                : "Storage profile is not indexed yet.";
+            if (replay.DeltaEncodedChunkCount > 0)
+            {
+                detail += ", " + replay.DeltaEncodedChunkCount + " delta encoded";
+            }
+
+            switch (replay.CompressionProfile)
+            {
+                case "Optimized":
+                    return new CompressionBadge("OPTIMIZED", "This replay has already passed post-recording optimization. " + detail, Color.black, new Color(0.48f, 0.84f, 0.54f, 1f));
+                case "Compressed":
+                    return new CompressionBadge("COMPRESSED", "This replay uses replay chunk compression. " + detail, Color.black, new Color(0.70f, 0.82f, 0.95f, 1f));
+                case "Uncompressed":
+                    return new CompressionBadge("UNCOMPRESSED", "This replay is stored without chunk compression.", Color.black, new Color(0.92f, 0.78f, 0.42f, 1f));
+                case "Mixed":
+                    return new CompressionBadge("MIXED", "Some chunks are compressed and some are stored raw. " + detail, Color.black, new Color(0.86f, 0.66f, 0.18f, 1f));
+                default:
+                    return new CompressionBadge(string.Empty, string.Empty, Color.white, Color.clear);
+            }
+        }
+
         private static string GetImportedTooltip(ReplayFileSummary replay)
         {
             if (replay == null || replay.ImportedUtcTicks <= 0L)
@@ -853,6 +919,22 @@ namespace PuckReplayMod
             public Color TextColor;
             public Color BackgroundColor;
             public bool IsUnsupported;
+        }
+
+        private struct CompressionBadge
+        {
+            public CompressionBadge(string text, string tooltip, Color textColor, Color backgroundColor)
+            {
+                this.Text = text;
+                this.Tooltip = tooltip;
+                this.TextColor = textColor;
+                this.BackgroundColor = backgroundColor;
+            }
+
+            public string Text;
+            public string Tooltip;
+            public Color TextColor;
+            public Color BackgroundColor;
         }
 
         private static Button CreateFavoriteButton(ReplayModUiService ui, ReplayFileSummary replay)
@@ -986,6 +1068,12 @@ namespace PuckReplayMod
                 ui.ExportReplay(replay);
             });
             panel.Add(exportButton);
+
+            Button optimizeButton = CreateActionButton("OPTIMIZE", "Rewrite this replay with slower post-recording compression. Stop recording or playback before optimizing large files.", delegate
+            {
+                ui.OptimizeReplay(replay);
+            });
+            panel.Add(optimizeButton);
 
             Button deleteButton = ReplayUiTools.CreateButton("DELETE", delegate
             {

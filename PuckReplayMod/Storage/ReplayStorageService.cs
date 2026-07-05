@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 using UnityEngine;
@@ -74,8 +75,18 @@ namespace PuckReplayMod
 
         public ReplayChunkedRecordingWriter CreateChunkedRecordingWriter(ReplayHeaderDto header)
         {
+            return this.CreateChunkedRecordingWriter(header, ReplayBinarySerializer.ChunkCompressionNone);
+        }
+
+        public ReplayChunkedRecordingWriter CreateChunkedRecordingWriter(ReplayHeaderDto header, int compressionMode)
+        {
+            return this.CreateChunkedRecordingWriter(header, compressionMode, ReplayBinarySerializer.ChunkEncodingRawEvents);
+        }
+
+        public ReplayChunkedRecordingWriter CreateChunkedRecordingWriter(ReplayHeaderDto header, int compressionMode, int encodingMode)
+        {
             string tempName = "recording_" + DateTime.UtcNow.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N") + ".chunks.tmp";
-            return new ReplayChunkedRecordingWriter(Path.Combine(this.TempDirectory, tempName), header);
+            return new ReplayChunkedRecordingWriter(Path.Combine(this.TempDirectory, tempName), header, compressionMode, encodingMode);
         }
 
         public Task<ReplaySaveResult> FinalizeChunkedReplayAsync(ReplayChunkedRecordingWriter writer, ReplayHeaderDto header, int minimumLengthSeconds, int storageLimitMb)
@@ -355,6 +366,11 @@ namespace PuckReplayMod
                     finalWriter.Write(chunk.EventCount);
                     finalWriter.Write(chunk.FinalOffset);
                     finalWriter.Write(chunk.Length);
+                    finalWriter.Write(chunk.CompressionMode);
+                    finalWriter.Write(chunk.EncodingMode);
+                    finalWriter.Write(chunk.StoredLength);
+                    finalWriter.Write(chunk.UncompressedLength);
+                    finalWriter.Write(chunk.Checksum);
                 }
 
                 ReplayBinarySerializer.WriteFourCharacterCode(finalWriter, ReplayBinarySerializer.FooterMagic);
@@ -472,6 +488,227 @@ namespace PuckReplayMod
             cache.IsFavorite = isFavorite;
             this.WriteSummaryCache(file.FullName, cache);
             ReplayModLog.Info((isFavorite ? "Favorited replay: " : "Unfavorited replay: ") + filePath);
+        }
+
+        public ReplayOptimizationResult OptimizeReplay(string filePath)
+        {
+            return this.OptimizeReplay(filePath, null, CancellationToken.None);
+        }
+
+        public ReplayOptimizationResult OptimizeReplay(string filePath, Action<ReplayOptimizationProgress> progress)
+        {
+            return this.OptimizeReplay(filePath, progress, CancellationToken.None);
+        }
+
+        public ReplayOptimizationResult OptimizeReplay(string filePath, Action<ReplayOptimizationProgress> progress, CancellationToken cancellationToken)
+        {
+            FileInfo file = this.GetValidatedReplayFile(filePath, true);
+            lock (this.saveLock)
+            {
+                ReplayOptimizationResult result;
+                try
+                {
+                    result = this.OptimizeReplayFile(file, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    result = new ReplayOptimizationResult
+                    {
+                        FoundCount = 1,
+                        SkippedCount = 1,
+                        Canceled = true,
+                        OriginalBytes = file.Length,
+                        OptimizedBytes = file.Length
+                    };
+                }
+
+                this.ReportOptimizationProgress(progress, 1, 1, result, file.Name, result.Canceled ? "Replay optimization canceled." : (result.OptimizedCount > 0 ? "Optimized replay." : "Replay already optimized."));
+                return result;
+            }
+        }
+
+        public ReplayOptimizationResult OptimizeAllReplays()
+        {
+            return this.OptimizeAllReplays(null, CancellationToken.None);
+        }
+
+        public ReplayOptimizationResult OptimizeAllReplays(Action<ReplayOptimizationProgress> progress)
+        {
+            return this.OptimizeAllReplays(progress, CancellationToken.None);
+        }
+
+        public ReplayOptimizationResult OptimizeAllReplays(Action<ReplayOptimizationProgress> progress, CancellationToken cancellationToken)
+        {
+            ReplayOptimizationResult result = new ReplayOptimizationResult();
+            if (!Directory.Exists(this.ReplaysDirectory))
+            {
+                this.ReportOptimizationProgress(progress, 0, 0, result, string.Empty, "No replay files found.");
+                return result;
+            }
+
+            FileInfo[] files = new DirectoryInfo(this.ReplaysDirectory)
+                .GetFiles("*" + ReplayModConstants.ReplayFileExtension)
+                .OrderByDescending(file => file.LastWriteTimeUtc)
+                .ToArray();
+            result.FoundCount = files.Length;
+
+            lock (this.saveLock)
+            {
+                this.ReportOptimizationProgress(progress, files.Length, 0, result, string.Empty, "Preparing replay optimization...");
+                for (int i = 0; i < files.Length; i++)
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        result.Canceled = true;
+                        this.ReportOptimizationProgress(progress, files.Length, i, result, files[i].Name, "Replay optimization canceled.");
+                        break;
+                    }
+
+                    this.ReportOptimizationProgress(progress, files.Length, i, result, files[i].Name, "Optimizing " + files[i].Name + "...");
+                    try
+                    {
+                        ReplayOptimizationResult fileResult = this.OptimizeReplayFile(files[i], cancellationToken);
+                        result.OptimizedCount += fileResult.OptimizedCount;
+                        result.SkippedCount += fileResult.SkippedCount;
+                        result.OriginalBytes += fileResult.OriginalBytes;
+                        result.OptimizedBytes += fileResult.OptimizedBytes > 0L ? fileResult.OptimizedBytes : fileResult.OriginalBytes;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        result.Canceled = true;
+                        result.SkippedCount++;
+                        result.OriginalBytes += files[i].Length;
+                        result.OptimizedBytes += files[i].Length;
+                        this.ReportOptimizationProgress(progress, files.Length, i + 1, result, files[i].Name, "Replay optimization canceled.");
+                        break;
+                    }
+                    catch (Exception exception)
+                    {
+                        result.FailedCount++;
+                        result.Errors.Add(files[i].Name + ": " + exception.Message);
+                        ReplayModLog.Warning("Failed to optimize replay " + files[i].FullName + ": " + exception.Message);
+                    }
+
+                    this.ReportOptimizationProgress(progress, files.Length, i + 1, result, files[i].Name, "Processed " + files[i].Name + ".");
+                }
+            }
+
+            return result;
+        }
+
+        private ReplayOptimizationResult OptimizeReplayFile(FileInfo file, CancellationToken cancellationToken)
+        {
+            ReplayOptimizationResult result = new ReplayOptimizationResult
+            {
+                FoundCount = 1,
+                OriginalBytes = file.Length
+            };
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (this.IsReplayMarkedOptimized(file))
+            {
+                result.SkippedCount = 1;
+                result.OptimizedBytes = file.Length;
+                ReplayModLog.Info("Replay optimization skipped because it is already marked optimized: " + file.FullName);
+                return result;
+            }
+
+            ReplayChunkedFileIndex index;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!ReplayBinarySerializer.IsBinaryReplay(file.FullName) || !ReplayBinarySerializer.TryReadChunkedIndex(file.FullName, out index))
+            {
+                result.SkippedCount = 1;
+                result.OptimizedBytes = file.Length;
+                return result;
+            }
+
+            string tempPath = Path.Combine(this.TempDirectory, Path.GetFileNameWithoutExtension(file.Name) + "_" + Guid.NewGuid().ToString("N") + ".opt.tmp");
+            try
+            {
+                ReplayOptimizationResult optimized = ReplayBinarySerializer.OptimizeChunkedFile(file.FullName, tempPath, System.IO.Compression.CompressionLevel.Optimal, true, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                FileInfo tempFile = new FileInfo(tempPath);
+                result.OptimizedBytes = tempFile.Exists ? tempFile.Length : optimized.OptimizedBytes;
+                if (result.OptimizedBytes > 0L && result.OptimizedBytes < result.OriginalBytes)
+                {
+                    this.ReplaceReplayFile(tempPath, file.FullName);
+                    result.OptimizedCount = 1;
+                    this.MarkReplayOptimized(file.FullName);
+                    ReplayModLog.Info("Optimized replay: " + file.FullName + " (" + result.OriginalBytes + " -> " + result.OptimizedBytes + " bytes)");
+                }
+                else
+                {
+                    result.SkippedCount = 1;
+                    this.DeleteFileIfExists(tempPath);
+                    result.OptimizedBytes = result.OriginalBytes;
+                    this.MarkReplayOptimized(file.FullName);
+                    ReplayModLog.Info("Replay optimization skipped because it was already at its best known size: " + file.FullName);
+                }
+
+                return result;
+            }
+            catch
+            {
+                this.DeleteFileIfExists(tempPath);
+                throw;
+            }
+        }
+
+        private bool IsReplayMarkedOptimized(FileInfo file)
+        {
+            if (file == null || !file.Exists)
+            {
+                return false;
+            }
+
+            string summaryPath = ReplayFileReader.GetSummaryPath(file.FullName, this.SummariesDirectory);
+            if (!File.Exists(summaryPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                ReplaySummaryCache cache = JsonConvert.DeserializeObject<ReplaySummaryCache>(File.ReadAllText(summaryPath));
+                if (cache == null ||
+                    cache.CacheVersion < ReplayModConstants.ReplaySummaryCacheVersion ||
+                    !string.Equals(cache.CompressionProfile, "Optimized", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                bool sizeMatches = cache.SizeBytes <= 0L || cache.SizeBytes == file.Length;
+                bool lastWriteMatches = cache.LastWriteUtcTicks <= 0L || cache.LastWriteUtcTicks == file.LastWriteTimeUtc.Ticks;
+                return sizeMatches && lastWriteMatches;
+            }
+            catch (Exception exception)
+            {
+                ReplayModLog.Warning("Failed to read replay optimization summary for " + file.FullName + ": " + exception.Message);
+                return false;
+            }
+        }
+
+        private void ReportOptimizationProgress(Action<ReplayOptimizationProgress> progress, int foundCount, int processedCount, ReplayOptimizationResult result, string currentFileName, string message)
+        {
+            if (progress == null)
+            {
+                return;
+            }
+
+            result = result ?? new ReplayOptimizationResult();
+            progress(new ReplayOptimizationProgress
+            {
+                FoundCount = foundCount,
+                ProcessedCount = processedCount,
+                OptimizedCount = result.OptimizedCount,
+                SkippedCount = result.SkippedCount,
+                FailedCount = result.FailedCount,
+                Canceled = result.Canceled,
+                OriginalBytes = result.OriginalBytes,
+                OptimizedBytes = result.OptimizedBytes,
+                CurrentFileName = currentFileName ?? string.Empty,
+                Message = message ?? string.Empty
+            });
         }
 
         public string ImportReplay(string sourcePath)
@@ -624,6 +861,7 @@ namespace PuckReplayMod
                 int markerCount;
                 List<ReplayGameSegmentSummary> gameSegments;
                 List<ReplayTimelineEntrySummary> timelineEvents = ReplayTimelineIndexBuilder.Build(session, out goalCount, out markerCount, out gameSegments);
+                ReplayStorageProfileSummary storageProfile = new ReplayFileReader().ReadStorageProfile(replayPath, null);
                 ReplaySummaryCache cache = new ReplaySummaryCache
                 {
                     FileName = file.Name,
@@ -655,6 +893,12 @@ namespace PuckReplayMod
                     IsFavorite = false,
                     IsImported = false,
                     ImportedUtcTicks = 0L,
+                    CompressionProfile = storageProfile.CompressionProfile,
+                    ChunkCount = storageProfile.ChunkCount,
+                    CompressedChunkCount = storageProfile.CompressedChunkCount,
+                    DeltaEncodedChunkCount = storageProfile.DeltaEncodedChunkCount,
+                    StoredPayloadBytes = storageProfile.StoredPayloadBytes,
+                    UncompressedPayloadBytes = storageProfile.UncompressedPayloadBytes,
                     SummaryGeneratedUtcTicks = DateTime.UtcNow.Ticks,
                     SummaryGeneratedByModVersion = ReplayModConstants.ModVersion
                 };
@@ -688,6 +932,43 @@ namespace PuckReplayMod
             if (File.Exists(summaryPath))
             {
                 File.Delete(summaryPath);
+            }
+        }
+
+        private void MarkReplayOptimized(string replayPath)
+        {
+            ReplayFileSummary summary = new ReplayFileReader().ReadSummary(replayPath, this.SummariesDirectory);
+            if (summary == null)
+            {
+                return;
+            }
+
+            summary.CompressionProfile = "Optimized";
+            new ReplayFileReader().WriteSummaryCache(summary, this.SummariesDirectory);
+        }
+
+        private void ReplaceReplayFile(string tempPath, string replayPath)
+        {
+            string backupPath = replayPath + ".bak";
+            this.DeleteFileIfExists(backupPath);
+            try
+            {
+                File.Replace(tempPath, replayPath, backupPath, true);
+                this.DeleteFileIfExists(backupPath);
+            }
+            catch
+            {
+                File.Copy(tempPath, replayPath, true);
+                this.DeleteFileIfExists(tempPath);
+                this.DeleteFileIfExists(backupPath);
+            }
+        }
+
+        private void DeleteFileIfExists(string filePath)
+        {
+            if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
+            {
+                File.Delete(filePath);
             }
         }
 
@@ -734,6 +1015,12 @@ namespace PuckReplayMod
                 IsFavorite = false,
                 IsImported = false,
                 ImportedUtcTicks = 0L,
+                CompressionProfile = "Unknown",
+                ChunkCount = 0,
+                CompressedChunkCount = 0,
+                DeltaEncodedChunkCount = 0,
+                StoredPayloadBytes = 0L,
+                UncompressedPayloadBytes = 0L,
                 SummaryGeneratedUtcTicks = DateTime.UtcNow.Ticks,
                 SummaryGeneratedByModVersion = ReplayModConstants.ModVersion
             };
@@ -755,6 +1042,7 @@ namespace PuckReplayMod
                 using (FileStream stream = File.Open(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 using (BinaryReader reader = new BinaryReader(stream, Encoding.UTF8))
                 {
+                    int containerVersion = manifest != null && manifest.ContainerVersion > 0 ? manifest.ContainerVersion : ReplayModConstants.ReplayBinaryFormatVersion;
                     while (stream.Position < stream.Length)
                     {
                         long chunkOffset = stream.Position;
@@ -763,48 +1051,74 @@ namespace PuckReplayMod
                             break;
                         }
 
-                        string magic = ReadFourCharacterCode(reader);
-                        if (magic != ReplayBinarySerializer.ChunkMagic)
+                        ReplayChunkIndexEntry chunkHeader;
+                        if (!ReplayBinarySerializer.TryReadChunkEnvelope(reader, containerVersion, out chunkHeader))
                         {
                             break;
                         }
 
-                        int firstTick = reader.ReadInt32();
-                        int lastTick = reader.ReadInt32();
-                        int eventCount = reader.ReadInt32();
-                        int payloadLength = reader.ReadInt32();
-                        if (eventCount <= 0 || payloadLength < 0 || stream.Position + payloadLength > stream.Length)
+                        if (chunkHeader.EventCount <= 0 ||
+                            stream.Position + chunkHeader.StoredLength > stream.Length)
                         {
                             break;
                         }
 
-                        long payloadEnd = stream.Position + payloadLength;
+                        long payloadOffset = stream.Position;
+                        long payloadEnd = payloadOffset + chunkHeader.StoredLength;
+                        byte[] payload = reader.ReadBytes(chunkHeader.StoredLength);
+                        if (payload.Length != chunkHeader.StoredLength)
+                        {
+                            break;
+                        }
+
                         bool chunkValid = true;
-                        for (int eventIndex = 0; eventIndex < eventCount; eventIndex++)
+                        byte[] rawPayload;
+                        try
                         {
-                            try
+                            rawPayload = ReplayBinarySerializer.DecodeChunkPayload(chunkHeader, payload, ReplayBinarySerializer.SupportsChunkEnvelope(containerVersion));
+                        }
+                        catch
+                        {
+                            break;
+                        }
+
+                        List<ReplayEventDto> events;
+                        try
+                        {
+                            events = ReplayBinarySerializer.ReadChunkPayloadEvents(rawPayload, chunkHeader.EventCount, containerVersion, chunkHeader.EncodingMode);
+                        }
+                        catch
+                        {
+                            chunkValid = false;
+                            events = null;
+                        }
+
+                        if (events != null)
+                        {
+                            for (int eventIndex = 0; eventIndex < events.Count; eventIndex++)
                             {
-                                this.UpdateRecoveryStats(stats, ReplayBinarySerializer.ReadEventFrom(reader, ReplayModConstants.ReplayBinaryFormatVersion));
-                            }
-                            catch
-                            {
-                                chunkValid = false;
-                                break;
+                                this.UpdateRecoveryStats(stats, events[eventIndex]);
                             }
                         }
 
-                        if (!chunkValid || stream.Position > payloadEnd)
+                        if (!chunkValid)
                         {
                             break;
                         }
 
                         chunks.Add(new ReplayRecoveryChunk
                         {
-                            FirstTick = firstTick,
-                            LastTick = lastTick,
-                            EventCount = eventCount,
+                            FirstTick = chunkHeader.FirstTick,
+                            LastTick = chunkHeader.LastTick,
+                            EventCount = chunkHeader.EventCount,
                             TempOffset = chunkOffset,
-                            Length = (int)(payloadEnd - chunkOffset)
+                            Length = (int)(payloadEnd - chunkOffset),
+                            PayloadOffset = payloadOffset,
+                            CompressionMode = chunkHeader.CompressionMode,
+                            EncodingMode = chunkHeader.EncodingMode,
+                            StoredLength = chunkHeader.StoredLength,
+                            UncompressedLength = chunkHeader.UncompressedLength,
+                            Checksum = chunkHeader.Checksum
                         });
                         stream.Position = payloadEnd;
                     }
@@ -862,11 +1176,29 @@ namespace PuckReplayMod
                     for (int i = 0; i < chunks.Count; i++)
                     {
                         ReplayRecoveryChunk chunk = chunks[i];
-                        stream.Seek(chunk.TempOffset + 20L, SeekOrigin.Begin);
-                        long payloadEnd = chunk.TempOffset + chunk.Length;
-                        for (int eventIndex = 0; eventIndex < chunk.EventCount && stream.Position < payloadEnd; eventIndex++)
+                        stream.Seek(chunk.PayloadOffset, SeekOrigin.Begin);
+                        byte[] payload = new byte[chunk.StoredLength];
+                        int read = stream.Read(payload, 0, payload.Length);
+                        if (read != payload.Length)
                         {
-                            this.UpdateRecoveryStats(stats, ReplayBinarySerializer.ReadEventFrom(reader, ReplayModConstants.ReplayBinaryFormatVersion));
+                            continue;
+                        }
+
+                        int containerVersion = manifest != null && manifest.ContainerVersion > 0 ? manifest.ContainerVersion : ReplayModConstants.ReplayBinaryFormatVersion;
+                        byte[] rawPayload;
+                        try
+                        {
+                            rawPayload = ReplayBinarySerializer.DecodeChunkPayload(ToChunkIndexEntry(chunk), payload, ReplayBinarySerializer.SupportsChunkEnvelope(containerVersion));
+                        }
+                        catch
+                        {
+                            continue;
+                        }
+
+                        List<ReplayEventDto> events = ReplayBinarySerializer.ReadChunkPayloadEvents(rawPayload, chunk.EventCount, containerVersion, chunk.EncodingMode);
+                        for (int eventIndex = 0; eventIndex < events.Count; eventIndex++)
+                        {
+                            this.UpdateRecoveryStats(stats, events[eventIndex]);
                         }
                     }
                 }
@@ -879,6 +1211,23 @@ namespace PuckReplayMod
             header.HasChat = stats.HasChat;
             header.HasMarkers = stats.HasMarkers;
             return header;
+        }
+
+        private static ReplayChunkIndexEntry ToChunkIndexEntry(ReplayRecoveryChunk chunk)
+        {
+            return new ReplayChunkIndexEntry
+            {
+                FirstTick = chunk.FirstTick,
+                LastTick = chunk.LastTick,
+                EventCount = chunk.EventCount,
+                Offset = chunk.TempOffset,
+                Length = chunk.Length,
+                CompressionMode = chunk.CompressionMode,
+                EncodingMode = chunk.EncodingMode,
+                StoredLength = chunk.StoredLength,
+                UncompressedLength = chunk.UncompressedLength,
+                Checksum = chunk.Checksum
+            };
         }
 
         private void UpdateRecoveryStats(RecoveryScanStats stats, ReplayEventDto replayEvent)
@@ -976,6 +1325,12 @@ namespace PuckReplayMod
             public long TempOffset;
             public long FinalOffset;
             public int Length;
+            public long PayloadOffset;
+            public int CompressionMode;
+            public int EncodingMode;
+            public int StoredLength;
+            public int UncompressedLength;
+            public uint Checksum;
         }
 
         private void WriteSummaryCache(string replayPath, ReplaySummaryCache cache)

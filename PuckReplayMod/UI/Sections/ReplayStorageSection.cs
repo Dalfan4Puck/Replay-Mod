@@ -82,6 +82,14 @@ namespace PuckReplayMod
             cleanupButton.style.marginRight = 8f;
             actions.Add(cleanupButton);
 
+            Button optimizeButton = ReplayUiTools.CreateButton("OPTIMIZE ALL REPLAYS", delegate
+            {
+                ui.OptimizeAllReplays();
+            });
+            optimizeButton.tooltip = "Rewrites saved chunked replays with slower post-recording compression. Stop recording or playback before running this on large libraries.";
+            optimizeButton.style.marginRight = 8f;
+            actions.Add(optimizeButton);
+
             Button refreshButton = ReplayUiTools.CreateButton("REFRESH", ui.RefreshStorageUsage);
             refreshButton.tooltip = "Recalculate replay count and disk usage.";
             actions.Add(refreshButton);

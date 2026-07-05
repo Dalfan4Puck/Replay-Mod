@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Text;
+using System.Threading;
 
 namespace PuckReplayMod
 {
@@ -28,7 +30,33 @@ namespace PuckReplayMod
         internal const string IndexMagic = "RIDX";
         internal const string FooterMagic = "RFT1";
         private const int ChunkedFormatVersion = 5;
+        private const int ChunkEnvelopeFormatVersion = 6;
+        internal const int ChunkCompressionNone = 0;
+        internal const int ChunkCompressionDeflate = 1;
+        internal const int ChunkEncodingRawEvents = 0;
+        internal const int ChunkEncodingDeltaTransformFramesV1 = 1;
+        private const int ChunkHeaderV5Size = 20;
+        private const int ChunkHeaderV6Size = 36;
         private const int FooterSize = 16;
+        private const ushort BodyDeltaPosition = 1 << 0;
+        private const ushort BodyDeltaRotation = 1 << 1;
+        private const ushort BodyDeltaStamina = 1 << 2;
+        private const ushort BodyDeltaSpeed = 1 << 3;
+        private const ushort BodyDeltaIsSprinting = 1 << 4;
+        private const ushort BodyDeltaIsSliding = 1 << 5;
+        private const ushort BodyDeltaIsStopping = 1 << 6;
+        private const ushort BodyDeltaIsExtendedLeft = 1 << 7;
+        private const ushort BodyDeltaIsExtendedRight = 1 << 8;
+        private const ushort BodyDeltaFullMask = BodyDeltaPosition | BodyDeltaRotation | BodyDeltaStamina | BodyDeltaSpeed | BodyDeltaIsSprinting | BodyDeltaIsSliding | BodyDeltaIsStopping | BodyDeltaIsExtendedLeft | BodyDeltaIsExtendedRight;
+        private const byte SimpleTransformDeltaPosition = 1 << 0;
+        private const byte SimpleTransformDeltaRotation = 1 << 1;
+        private const byte SimpleTransformDeltaFullMask = SimpleTransformDeltaPosition | SimpleTransformDeltaRotation;
+        private const byte InputDeltaLookAngle = 1 << 0;
+        private const byte InputDeltaBladeAngle = 1 << 1;
+        private const byte InputDeltaTrackInput = 1 << 2;
+        private const byte InputDeltaLookInput = 1 << 3;
+        private const byte InputDeltaFullMask = InputDeltaLookAngle | InputDeltaBladeAngle | InputDeltaTrackInput | InputDeltaLookInput;
+        private static readonly uint[] Crc32Table = CreateCrc32Table();
 
         public static bool IsBinaryReplay(string filePath)
         {
@@ -179,6 +207,137 @@ namespace PuckReplayMod
                 }
 
                 return session;
+            }
+        }
+
+        public static ReplayOptimizationResult OptimizeChunkedFile(string sourcePath, string destinationPath, CompressionLevel compressionLevel, bool allowDeltaEncoding)
+        {
+            return OptimizeChunkedFile(sourcePath, destinationPath, compressionLevel, allowDeltaEncoding, CancellationToken.None);
+        }
+
+        public static ReplayOptimizationResult OptimizeChunkedFile(string sourcePath, string destinationPath, CompressionLevel compressionLevel, bool allowDeltaEncoding, CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrEmpty(sourcePath))
+            {
+                throw new ArgumentException("Source path is empty.", "sourcePath");
+            }
+
+            if (string.IsNullOrEmpty(destinationPath))
+            {
+                throw new ArgumentException("Destination path is empty.", "destinationPath");
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            using (FileStream sourceStream = File.Open(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (BinaryReader reader = new BinaryReader(sourceStream, Encoding.UTF8))
+            using (FileStream destinationStream = File.Create(destinationPath))
+            using (BinaryWriter writer = new BinaryWriter(destinationStream, Encoding.UTF8))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                int containerVersion = ReadAndValidatePrelude(reader);
+                ReplayHeaderDto header = ReadHeader(reader);
+                if (containerVersion < ChunkedFormatVersion)
+                {
+                    throw new InvalidDataException("Only chunked binary replays can be optimized.");
+                }
+
+                ReplayChunkedFileIndex index = ReadChunkedIndex(reader, containerVersion, header);
+                List<ReplayChunkIndexEntry> optimizedChunks = new List<ReplayChunkIndexEntry>(index.Chunks.Count);
+                ReplayOptimizationResult result = new ReplayOptimizationResult
+                {
+                    FoundCount = 1,
+                    OriginalBytes = sourceStream.Length
+                };
+
+                WritePrelude(writer, ReplayModConstants.ReplayBinaryFormatVersion);
+                WriteHeader(writer, header);
+
+                int requestedEncodingMode = allowDeltaEncoding ? ChunkEncodingDeltaTransformFramesV1 : ChunkEncodingRawEvents;
+                for (int i = 0; i < index.Chunks.Count; i++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ReplayChunkIndexEntry chunk = index.Chunks[i];
+                    byte[] storedPayload = ReadStoredChunkPayload(reader, containerVersion, chunk);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    byte[] encodedPayload = DecodeChunkPayload(chunk, storedPayload, SupportsChunkEnvelope(containerVersion));
+                    List<ReplayEventDto> events = ReadChunkPayloadEvents(encodedPayload, chunk.EventCount, containerVersion, chunk.EncodingMode);
+                    byte[] rawPayload = SerializeEvents(events);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ChunkPayloadStorage optimizedPayload = CreateChunkPayloadStorage(rawPayload, ChunkCompressionDeflate, requestedEncodingMode, compressionLevel);
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    long chunkOffset = destinationStream.Position;
+                    WriteFourCharacterCode(writer, ChunkMagic);
+                    writer.Write(chunk.FirstTick);
+                    writer.Write(chunk.LastTick);
+                    writer.Write(chunk.EventCount);
+                    writer.Write(optimizedPayload.CompressionMode);
+                    writer.Write(optimizedPayload.EncodingMode);
+                    writer.Write(optimizedPayload.StoredLength);
+                    writer.Write(optimizedPayload.UncompressedLength);
+                    writer.Write(optimizedPayload.Checksum);
+                    writer.Write(optimizedPayload.StoredPayload);
+
+                    optimizedChunks.Add(new ReplayChunkIndexEntry
+                    {
+                        FirstTick = chunk.FirstTick,
+                        LastTick = chunk.LastTick,
+                        EventCount = chunk.EventCount,
+                        Offset = chunkOffset,
+                        Length = (int)(destinationStream.Position - chunkOffset),
+                        CompressionMode = optimizedPayload.CompressionMode,
+                        EncodingMode = optimizedPayload.EncodingMode,
+                        StoredLength = optimizedPayload.StoredLength,
+                        UncompressedLength = optimizedPayload.UncompressedLength,
+                        Checksum = optimizedPayload.Checksum
+                    });
+                }
+
+                if (index.Keyframes != null && index.Keyframes.Count > 0)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    WriteFourCharacterCode(writer, KeyframeMagic);
+                    writer.Write(index.Keyframes.Count);
+                    for (int i = 0; i < index.Keyframes.Count; i++)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        ReplayKeyframeDto keyframe = index.Keyframes[i] ?? new ReplayKeyframeDto();
+                        writer.Write(keyframe.Tick);
+                        writer.Write(keyframe.Snapshot != null);
+                        if (keyframe.Snapshot != null)
+                        {
+                            WriteInitialSnapshot(writer, keyframe.Snapshot);
+                        }
+                    }
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                long indexOffset = destinationStream.Position;
+                WriteFourCharacterCode(writer, IndexMagic);
+                writer.Write(optimizedChunks.Count);
+                for (int i = 0; i < optimizedChunks.Count; i++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ReplayChunkIndexEntry chunk = optimizedChunks[i];
+                    writer.Write(chunk.FirstTick);
+                    writer.Write(chunk.LastTick);
+                    writer.Write(chunk.EventCount);
+                    writer.Write(chunk.Offset);
+                    writer.Write(chunk.Length);
+                    writer.Write(chunk.CompressionMode);
+                    writer.Write(chunk.EncodingMode);
+                    writer.Write(chunk.StoredLength);
+                    writer.Write(chunk.UncompressedLength);
+                    writer.Write(chunk.Checksum);
+                }
+
+                WriteFourCharacterCode(writer, FooterMagic);
+                writer.Write(indexOffset);
+                writer.Write(optimizedChunks.Count);
+                cancellationToken.ThrowIfCancellationRequested();
+                writer.Flush();
+                result.OptimizedBytes = destinationStream.Length;
+                return result;
             }
         }
 
@@ -493,7 +652,30 @@ namespace PuckReplayMod
                     Offset = reader.ReadInt64(),
                     Length = reader.ReadInt32()
                 };
-                if (entry.EventCount < 0 || entry.Offset < 0L || entry.Length < 0)
+                if (containerVersion >= ChunkEnvelopeFormatVersion)
+                {
+                    entry.CompressionMode = reader.ReadInt32();
+                    entry.EncodingMode = reader.ReadInt32();
+                    entry.StoredLength = reader.ReadInt32();
+                    entry.UncompressedLength = reader.ReadInt32();
+                    entry.Checksum = reader.ReadUInt32();
+                }
+                else
+                {
+                    entry.CompressionMode = ChunkCompressionNone;
+                    entry.EncodingMode = ChunkEncodingRawEvents;
+                    entry.StoredLength = Math.Max(0, entry.Length - ChunkHeaderV5Size);
+                    entry.UncompressedLength = entry.StoredLength;
+                    entry.Checksum = 0;
+                }
+
+                int minimumChunkLength = containerVersion >= ChunkEnvelopeFormatVersion ? ChunkHeaderV6Size : ChunkHeaderV5Size;
+                if (entry.EventCount < 0 ||
+                    entry.Offset < 0L ||
+                    entry.Length < minimumChunkLength ||
+                    entry.StoredLength < 0 ||
+                    entry.UncompressedLength < 0 ||
+                    entry.Length < minimumChunkLength + entry.StoredLength)
                 {
                     throw new InvalidDataException("Chunked replay index entry is invalid.");
                 }
@@ -507,6 +689,25 @@ namespace PuckReplayMod
         private static void ReadChunkEvents(BinaryReader reader, int containerVersion, ReplayChunkIndexEntry chunk, List<ReplayEventDto> events, int startTick, int endTick)
         {
             Stream stream = reader.BaseStream;
+            byte[] payload = ReadStoredChunkPayload(reader, containerVersion, chunk);
+
+            byte[] rawPayload = DecodeChunkPayload(chunk, payload, containerVersion >= ChunkEnvelopeFormatVersion);
+            List<ReplayEventDto> chunkEvents = ReadChunkPayloadEvents(rawPayload, chunk.EventCount, containerVersion, chunk.EncodingMode);
+            for (int i = 0; i < chunkEvents.Count; i++)
+            {
+                ReplayEventDto replayEvent = chunkEvents[i];
+                if (replayEvent.Tick >= startTick && replayEvent.Tick <= endTick)
+                {
+                    events.Add(replayEvent);
+                }
+            }
+
+            stream.Seek(chunk.Offset + chunk.Length, SeekOrigin.Begin);
+        }
+
+        private static byte[] ReadStoredChunkPayload(BinaryReader reader, int containerVersion, ReplayChunkIndexEntry chunk)
+        {
+            Stream stream = reader.BaseStream;
             stream.Seek(chunk.Offset, SeekOrigin.Begin);
             string chunkMagic = ReadFourCharacterCode(reader);
             if (chunkMagic != ChunkMagic)
@@ -517,23 +718,1102 @@ namespace PuckReplayMod
             int firstTick = reader.ReadInt32();
             int lastTick = reader.ReadInt32();
             int eventCount = reader.ReadInt32();
-            int payloadLength = reader.ReadInt32();
-            if (eventCount != chunk.EventCount || firstTick != chunk.FirstTick || lastTick != chunk.LastTick || payloadLength < 0)
+            int compressionMode = ChunkCompressionNone;
+            int encodingMode = ChunkEncodingRawEvents;
+            int storedLength;
+            int uncompressedLength;
+            uint checksum = 0;
+            if (containerVersion >= ChunkEnvelopeFormatVersion)
+            {
+                compressionMode = reader.ReadInt32();
+                encodingMode = reader.ReadInt32();
+                storedLength = reader.ReadInt32();
+                uncompressedLength = reader.ReadInt32();
+                checksum = reader.ReadUInt32();
+            }
+            else
+            {
+                storedLength = reader.ReadInt32();
+                uncompressedLength = storedLength;
+            }
+
+            if (eventCount != chunk.EventCount ||
+                firstTick != chunk.FirstTick ||
+                lastTick != chunk.LastTick ||
+                compressionMode != chunk.CompressionMode ||
+                encodingMode != chunk.EncodingMode ||
+                storedLength != chunk.StoredLength ||
+                uncompressedLength != chunk.UncompressedLength ||
+                checksum != chunk.Checksum ||
+                storedLength < 0 ||
+                uncompressedLength < 0)
             {
                 throw new InvalidDataException("Replay chunk header does not match its index.");
             }
 
-            long payloadEnd = stream.Position + payloadLength;
-            for (int eventIndex = 0; eventIndex < eventCount; eventIndex++)
+            if (!IsSupportedChunkEncoding(encodingMode))
             {
-                ReplayEventDto replayEvent = ReadEvent(reader, containerVersion);
-                if (replayEvent.Tick >= startTick && replayEvent.Tick <= endTick)
+                throw new InvalidDataException("Replay chunk encoding is not supported by this version.");
+            }
+
+            if (compressionMode == ChunkCompressionNone && storedLength != uncompressedLength)
+            {
+                throw new InvalidDataException("Replay chunk raw payload length is invalid.");
+            }
+            else if (compressionMode != ChunkCompressionNone && compressionMode != ChunkCompressionDeflate)
+            {
+                throw new InvalidDataException("Replay chunk compression is not supported by this version.");
+            }
+
+            long payloadEnd = stream.Position + storedLength;
+            if (payloadEnd > stream.Length)
+            {
+                throw new EndOfStreamException("Replay chunk payload is incomplete.");
+            }
+
+            byte[] payload = reader.ReadBytes(storedLength);
+            if (payload.Length != storedLength)
+            {
+                throw new EndOfStreamException("Replay chunk payload is incomplete.");
+            }
+
+            return payload;
+        }
+
+        internal static ChunkPayloadStorage CreateChunkPayloadStorage(byte[] rawPayload, int requestedCompressionMode)
+        {
+            return CreateChunkPayloadStorage(rawPayload, requestedCompressionMode, ChunkEncodingRawEvents);
+        }
+
+        internal static ChunkPayloadStorage CreateChunkPayloadStorage(byte[] rawPayload, int requestedCompressionMode, int requestedEncodingMode)
+        {
+            return CreateChunkPayloadStorage(rawPayload, requestedCompressionMode, requestedEncodingMode, CompressionLevel.Fastest);
+        }
+
+        internal static ChunkPayloadStorage CreateChunkPayloadStorage(byte[] rawPayload, int requestedCompressionMode, int requestedEncodingMode, CompressionLevel compressionLevel)
+        {
+            rawPayload = rawPayload ?? new byte[0];
+            if (requestedCompressionMode != ChunkCompressionNone && requestedCompressionMode != ChunkCompressionDeflate)
+            {
+                throw new InvalidDataException("Replay chunk compression is not supported by this version.");
+            }
+
+            if (!IsSupportedChunkEncoding(requestedEncodingMode))
+            {
+                throw new InvalidDataException("Replay chunk encoding is not supported by this version.");
+            }
+
+            ChunkPayloadStorage bestPayload = BuildChunkPayloadStorage(rawPayload, ChunkEncodingRawEvents, requestedCompressionMode, compressionLevel);
+            if (requestedEncodingMode == ChunkEncodingDeltaTransformFramesV1 && rawPayload.Length > 0)
+            {
+                byte[] deltaPayload = EncodeDeltaTransformFrames(rawPayload);
+                ChunkPayloadStorage deltaCandidate = BuildChunkPayloadStorage(deltaPayload, ChunkEncodingDeltaTransformFramesV1, requestedCompressionMode, compressionLevel);
+                if (deltaCandidate.StoredLength < bestPayload.StoredLength)
                 {
-                    events.Add(replayEvent);
+                    bestPayload = deltaCandidate;
                 }
             }
 
-            stream.Seek(payloadEnd, SeekOrigin.Begin);
+            return bestPayload;
+        }
+
+        private static ChunkPayloadStorage BuildChunkPayloadStorage(byte[] encodedPayload, int encodingMode, int requestedCompressionMode)
+        {
+            return BuildChunkPayloadStorage(encodedPayload, encodingMode, requestedCompressionMode, CompressionLevel.Fastest);
+        }
+
+        private static ChunkPayloadStorage BuildChunkPayloadStorage(byte[] encodedPayload, int encodingMode, int requestedCompressionMode, CompressionLevel compressionLevel)
+        {
+            encodedPayload = encodedPayload ?? new byte[0];
+            byte[] storedPayload = encodedPayload;
+            int compressionMode = ChunkCompressionNone;
+            if (requestedCompressionMode == ChunkCompressionDeflate && encodedPayload.Length > 0)
+            {
+                byte[] compressedPayload = CompressDeflate(encodedPayload, compressionLevel);
+                if (compressedPayload.Length < encodedPayload.Length)
+                {
+                    storedPayload = compressedPayload;
+                    compressionMode = ChunkCompressionDeflate;
+                }
+            }
+
+            return new ChunkPayloadStorage
+            {
+                CompressionMode = compressionMode,
+                EncodingMode = encodingMode,
+                StoredLength = storedPayload.Length,
+                UncompressedLength = encodedPayload.Length,
+                Checksum = ComputeChunkChecksum(encodedPayload),
+                StoredPayload = storedPayload
+            };
+        }
+
+        private static byte[] SerializeEvents(List<ReplayEventDto> events)
+        {
+            events = events ?? new List<ReplayEventDto>();
+            using (MemoryStream output = new MemoryStream())
+            using (BinaryWriter writer = new BinaryWriter(output, Encoding.UTF8))
+            {
+                for (int i = 0; i < events.Count; i++)
+                {
+                    WriteEvent(writer, events[i]);
+                }
+
+                return output.ToArray();
+            }
+        }
+
+        internal static byte[] DecodeChunkPayload(ReplayChunkIndexEntry chunk, byte[] storedPayload, bool verifyChecksum)
+        {
+            if (chunk == null)
+            {
+                throw new ArgumentNullException("chunk");
+            }
+
+            storedPayload = storedPayload ?? new byte[0];
+            if (storedPayload.Length != chunk.StoredLength)
+            {
+                throw new InvalidDataException("Replay chunk stored payload length is invalid.");
+            }
+
+            if (!IsSupportedChunkEncoding(chunk.EncodingMode))
+            {
+                throw new InvalidDataException("Replay chunk encoding is not supported by this version.");
+            }
+
+            byte[] rawPayload;
+            if (chunk.CompressionMode == ChunkCompressionNone)
+            {
+                if (chunk.StoredLength != chunk.UncompressedLength)
+                {
+                    throw new InvalidDataException("Replay chunk raw payload length is invalid.");
+                }
+
+                rawPayload = storedPayload;
+            }
+            else if (chunk.CompressionMode == ChunkCompressionDeflate)
+            {
+                rawPayload = DecompressDeflate(storedPayload, chunk.UncompressedLength);
+            }
+            else
+            {
+                throw new InvalidDataException("Replay chunk compression is not supported by this version.");
+            }
+
+            if (rawPayload.Length != chunk.UncompressedLength)
+            {
+                throw new InvalidDataException("Replay chunk uncompressed payload length is invalid.");
+            }
+
+            if (verifyChecksum && ComputeChunkChecksum(rawPayload) != chunk.Checksum)
+            {
+                throw new InvalidDataException("Replay chunk checksum failed.");
+            }
+
+            return rawPayload;
+        }
+
+        internal static List<ReplayEventDto> ReadChunkPayloadEvents(byte[] payload, int eventCount, int containerVersion, int encodingMode)
+        {
+            if (eventCount < 0)
+            {
+                throw new InvalidDataException("Replay chunk event count is invalid.");
+            }
+
+            if (!IsSupportedChunkEncoding(encodingMode))
+            {
+                throw new InvalidDataException("Replay chunk encoding is not supported by this version.");
+            }
+
+            payload = payload ?? new byte[0];
+            List<ReplayEventDto> events = new List<ReplayEventDto>(eventCount);
+            using (MemoryStream payloadStream = new MemoryStream(payload, false))
+            using (BinaryReader payloadReader = new BinaryReader(payloadStream, Encoding.UTF8))
+            {
+                DeltaTransformChunkState state = encodingMode == ChunkEncodingDeltaTransformFramesV1 ? new DeltaTransformChunkState() : null;
+                for (int eventIndex = 0; eventIndex < eventCount; eventIndex++)
+                {
+                    ReplayEventDto replayEvent = encodingMode == ChunkEncodingDeltaTransformFramesV1
+                        ? ReadDeltaEncodedEvent(payloadReader, containerVersion, state)
+                        : ReadEvent(payloadReader, containerVersion);
+                    events.Add(replayEvent);
+                }
+
+                if (payloadStream.Position != payloadStream.Length)
+                {
+                    throw new InvalidDataException("Replay chunk payload has trailing bytes.");
+                }
+            }
+
+            return events;
+        }
+
+        private static byte[] EncodeDeltaTransformFrames(byte[] rawPayload)
+        {
+            rawPayload = rawPayload ?? new byte[0];
+            if (rawPayload.Length == 0)
+            {
+                return rawPayload;
+            }
+
+            using (MemoryStream input = new MemoryStream(rawPayload, false))
+            using (BinaryReader reader = new BinaryReader(input, Encoding.UTF8))
+            using (MemoryStream output = new MemoryStream(rawPayload.Length))
+            using (BinaryWriter writer = new BinaryWriter(output, Encoding.UTF8))
+            {
+                DeltaTransformChunkState state = new DeltaTransformChunkState();
+                while (input.Position < input.Length)
+                {
+                    ReplayEventDto replayEvent = ReadEvent(reader, ReplayModConstants.ReplayBinaryFormatVersion);
+                    byte eventKind = ToEventKind(replayEvent.Type);
+                    if (eventKind == EventTransformFrame && replayEvent.Payload != null)
+                    {
+                        writer.Write(replayEvent.Tick);
+                        writer.Write(eventKind);
+                        writer.Write(true);
+                        WriteDeltaTransformFrame(writer, replayEvent.Payload as TransformFramePayload, state);
+                    }
+                    else
+                    {
+                        WriteEvent(writer, replayEvent);
+                        ApplyDeltaLifecycleReset(state, replayEvent, eventKind);
+                    }
+                }
+
+                return output.ToArray();
+            }
+        }
+
+        private static ReplayEventDto ReadDeltaEncodedEvent(BinaryReader reader, int containerVersion, DeltaTransformChunkState state)
+        {
+            int tick = reader.ReadInt32();
+            byte eventKind = reader.ReadByte();
+            bool hasPayload = reader.ReadBoolean();
+            ReplayEventDto replayEvent = new ReplayEventDto
+            {
+                Tick = tick,
+                Type = ToEventName(eventKind),
+                Payload = hasPayload
+                    ? (eventKind == EventTransformFrame ? (object)ReadDeltaTransformFrame(reader, state) : ReadPayload(reader, eventKind, containerVersion))
+                    : null
+            };
+
+            if (eventKind != EventTransformFrame)
+            {
+                ApplyDeltaLifecycleReset(state, replayEvent, eventKind);
+            }
+
+            return replayEvent;
+        }
+
+        private static void WriteDeltaTransformFrame(BinaryWriter writer, TransformFramePayload payload, DeltaTransformChunkState state)
+        {
+            payload = payload ?? new TransformFramePayload();
+            WriteDeltaPlayerBodyTransforms(writer, payload.PlayerBodies, state);
+            WriteDeltaStickTransforms(writer, payload.Sticks, state);
+            WriteDeltaPuckTransforms(writer, payload.Pucks, state);
+            WriteDeltaPlayerInputs(writer, payload.PlayerInputs, state);
+        }
+
+        private static TransformFramePayload ReadDeltaTransformFrame(BinaryReader reader, DeltaTransformChunkState state)
+        {
+            return new TransformFramePayload
+            {
+                PlayerBodies = ReadDeltaPlayerBodyTransforms(reader, state),
+                Sticks = ReadDeltaStickTransforms(reader, state),
+                Pucks = ReadDeltaPuckTransforms(reader, state),
+                PlayerInputs = ReadDeltaPlayerInputs(reader, state)
+            };
+        }
+
+        private static void WriteDeltaPlayerBodyTransforms(BinaryWriter writer, List<PlayerBodyTransformPayload> items, DeltaTransformChunkState state)
+        {
+            writer.Write(items != null ? items.Count : 0);
+            if (items == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                PlayerBodyTransformPayload current = CloneBodyTransform(items[i]);
+                PlayerBodyTransformPayload previous;
+                state.PlayerBodies.TryGetValue(current.OwnerClientId, out previous);
+                ushort mask = GetBodyDeltaMask(previous, current);
+                writer.Write(current.OwnerClientId);
+                writer.Write(mask);
+                if ((mask & BodyDeltaPosition) != 0)
+                {
+                    WriteVector3(writer, current.Position);
+                }
+
+                if ((mask & BodyDeltaRotation) != 0)
+                {
+                    WriteQuaternion(writer, current.Rotation);
+                }
+
+                if ((mask & BodyDeltaStamina) != 0)
+                {
+                    writer.Write(current.Stamina);
+                }
+
+                if ((mask & BodyDeltaSpeed) != 0)
+                {
+                    writer.Write(current.Speed);
+                }
+
+                if ((mask & BodyDeltaIsSprinting) != 0)
+                {
+                    writer.Write(current.IsSprinting);
+                }
+
+                if ((mask & BodyDeltaIsSliding) != 0)
+                {
+                    writer.Write(current.IsSliding);
+                }
+
+                if ((mask & BodyDeltaIsStopping) != 0)
+                {
+                    writer.Write(current.IsStopping);
+                }
+
+                if ((mask & BodyDeltaIsExtendedLeft) != 0)
+                {
+                    writer.Write(current.IsExtendedLeft);
+                }
+
+                if ((mask & BodyDeltaIsExtendedRight) != 0)
+                {
+                    writer.Write(current.IsExtendedRight);
+                }
+
+                state.PlayerBodies[current.OwnerClientId] = current;
+            }
+        }
+
+        private static List<PlayerBodyTransformPayload> ReadDeltaPlayerBodyTransforms(BinaryReader reader, DeltaTransformChunkState state)
+        {
+            int count = ReadCount(reader);
+            List<PlayerBodyTransformPayload> items = new List<PlayerBodyTransformPayload>(count);
+            for (int i = 0; i < count; i++)
+            {
+                ulong ownerClientId = reader.ReadUInt64();
+                ushort mask = reader.ReadUInt16();
+                PlayerBodyTransformPayload previous;
+                state.PlayerBodies.TryGetValue(ownerClientId, out previous);
+                ValidateDeltaBaseline(previous, mask, BodyDeltaFullMask, "player body");
+                PlayerBodyTransformPayload current = previous != null ? CloneBodyTransform(previous) : new PlayerBodyTransformPayload();
+                current.OwnerClientId = ownerClientId;
+                if ((mask & BodyDeltaPosition) != 0)
+                {
+                    current.Position = ReadVector3(reader);
+                }
+
+                if ((mask & BodyDeltaRotation) != 0)
+                {
+                    current.Rotation = ReadQuaternion(reader);
+                }
+
+                if ((mask & BodyDeltaStamina) != 0)
+                {
+                    current.Stamina = reader.ReadSingle();
+                }
+
+                if ((mask & BodyDeltaSpeed) != 0)
+                {
+                    current.Speed = reader.ReadSingle();
+                }
+
+                if ((mask & BodyDeltaIsSprinting) != 0)
+                {
+                    current.IsSprinting = reader.ReadBoolean();
+                }
+
+                if ((mask & BodyDeltaIsSliding) != 0)
+                {
+                    current.IsSliding = reader.ReadBoolean();
+                }
+
+                if ((mask & BodyDeltaIsStopping) != 0)
+                {
+                    current.IsStopping = reader.ReadBoolean();
+                }
+
+                if ((mask & BodyDeltaIsExtendedLeft) != 0)
+                {
+                    current.IsExtendedLeft = reader.ReadBoolean();
+                }
+
+                if ((mask & BodyDeltaIsExtendedRight) != 0)
+                {
+                    current.IsExtendedRight = reader.ReadBoolean();
+                }
+
+                state.PlayerBodies[ownerClientId] = CloneBodyTransform(current);
+                items.Add(current);
+            }
+
+            return items;
+        }
+
+        private static void WriteDeltaStickTransforms(BinaryWriter writer, List<StickTransformPayload> items, DeltaTransformChunkState state)
+        {
+            writer.Write(items != null ? items.Count : 0);
+            if (items == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                StickTransformPayload current = CloneStickTransform(items[i]);
+                StickTransformPayload previous;
+                state.Sticks.TryGetValue(current.OwnerClientId, out previous);
+                byte mask = GetStickDeltaMask(previous, current);
+                writer.Write(current.OwnerClientId);
+                writer.Write(mask);
+                if ((mask & SimpleTransformDeltaPosition) != 0)
+                {
+                    WriteVector3(writer, current.Position);
+                }
+
+                if ((mask & SimpleTransformDeltaRotation) != 0)
+                {
+                    WriteQuaternion(writer, current.Rotation);
+                }
+
+                state.Sticks[current.OwnerClientId] = current;
+            }
+        }
+
+        private static List<StickTransformPayload> ReadDeltaStickTransforms(BinaryReader reader, DeltaTransformChunkState state)
+        {
+            int count = ReadCount(reader);
+            List<StickTransformPayload> items = new List<StickTransformPayload>(count);
+            for (int i = 0; i < count; i++)
+            {
+                ulong ownerClientId = reader.ReadUInt64();
+                byte mask = reader.ReadByte();
+                StickTransformPayload previous;
+                state.Sticks.TryGetValue(ownerClientId, out previous);
+                ValidateDeltaBaseline(previous, mask, SimpleTransformDeltaFullMask, "stick");
+                StickTransformPayload current = previous != null ? CloneStickTransform(previous) : new StickTransformPayload();
+                current.OwnerClientId = ownerClientId;
+                if ((mask & SimpleTransformDeltaPosition) != 0)
+                {
+                    current.Position = ReadVector3(reader);
+                }
+
+                if ((mask & SimpleTransformDeltaRotation) != 0)
+                {
+                    current.Rotation = ReadQuaternion(reader);
+                }
+
+                state.Sticks[ownerClientId] = CloneStickTransform(current);
+                items.Add(current);
+            }
+
+            return items;
+        }
+
+        private static void WriteDeltaPuckTransforms(BinaryWriter writer, List<PuckTransformPayload> items, DeltaTransformChunkState state)
+        {
+            writer.Write(items != null ? items.Count : 0);
+            if (items == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                PuckTransformPayload current = ClonePuckTransform(items[i]);
+                PuckTransformPayload previous;
+                state.Pucks.TryGetValue(current.NetworkObjectId, out previous);
+                byte mask = GetPuckDeltaMask(previous, current);
+                writer.Write(current.NetworkObjectId);
+                writer.Write(mask);
+                if ((mask & SimpleTransformDeltaPosition) != 0)
+                {
+                    WriteVector3(writer, current.Position);
+                }
+
+                if ((mask & SimpleTransformDeltaRotation) != 0)
+                {
+                    WriteQuaternion(writer, current.Rotation);
+                }
+
+                state.Pucks[current.NetworkObjectId] = current;
+            }
+        }
+
+        private static List<PuckTransformPayload> ReadDeltaPuckTransforms(BinaryReader reader, DeltaTransformChunkState state)
+        {
+            int count = ReadCount(reader);
+            List<PuckTransformPayload> items = new List<PuckTransformPayload>(count);
+            for (int i = 0; i < count; i++)
+            {
+                ulong networkObjectId = reader.ReadUInt64();
+                byte mask = reader.ReadByte();
+                PuckTransformPayload previous;
+                state.Pucks.TryGetValue(networkObjectId, out previous);
+                ValidateDeltaBaseline(previous, mask, SimpleTransformDeltaFullMask, "puck");
+                PuckTransformPayload current = previous != null ? ClonePuckTransform(previous) : new PuckTransformPayload();
+                current.NetworkObjectId = networkObjectId;
+                if ((mask & SimpleTransformDeltaPosition) != 0)
+                {
+                    current.Position = ReadVector3(reader);
+                }
+
+                if ((mask & SimpleTransformDeltaRotation) != 0)
+                {
+                    current.Rotation = ReadQuaternion(reader);
+                }
+
+                state.Pucks[networkObjectId] = ClonePuckTransform(current);
+                items.Add(current);
+            }
+
+            return items;
+        }
+
+        private static void WriteDeltaPlayerInputs(BinaryWriter writer, List<PlayerInputPayload> items, DeltaTransformChunkState state)
+        {
+            writer.Write(items != null ? items.Count : 0);
+            if (items == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                PlayerInputPayload current = ClonePlayerInput(items[i]);
+                PlayerInputPayload previous;
+                state.PlayerInputs.TryGetValue(current.OwnerClientId, out previous);
+                byte mask = GetPlayerInputDeltaMask(previous, current);
+                writer.Write(current.OwnerClientId);
+                writer.Write(mask);
+                if ((mask & InputDeltaLookAngle) != 0)
+                {
+                    WriteVector2(writer, current.LookAngleInput);
+                }
+
+                if ((mask & InputDeltaBladeAngle) != 0)
+                {
+                    writer.Write(current.BladeAngleInput);
+                }
+
+                if ((mask & InputDeltaTrackInput) != 0)
+                {
+                    writer.Write(current.TrackInput);
+                }
+
+                if ((mask & InputDeltaLookInput) != 0)
+                {
+                    writer.Write(current.LookInput);
+                }
+
+                state.PlayerInputs[current.OwnerClientId] = current;
+            }
+        }
+
+        private static List<PlayerInputPayload> ReadDeltaPlayerInputs(BinaryReader reader, DeltaTransformChunkState state)
+        {
+            int count = ReadCount(reader);
+            List<PlayerInputPayload> items = new List<PlayerInputPayload>(count);
+            for (int i = 0; i < count; i++)
+            {
+                ulong ownerClientId = reader.ReadUInt64();
+                byte mask = reader.ReadByte();
+                PlayerInputPayload previous;
+                state.PlayerInputs.TryGetValue(ownerClientId, out previous);
+                ValidateDeltaBaseline(previous, mask, InputDeltaFullMask, "player input");
+                PlayerInputPayload current = previous != null ? ClonePlayerInput(previous) : new PlayerInputPayload();
+                current.OwnerClientId = ownerClientId;
+                if ((mask & InputDeltaLookAngle) != 0)
+                {
+                    current.LookAngleInput = ReadVector2(reader);
+                }
+
+                if ((mask & InputDeltaBladeAngle) != 0)
+                {
+                    current.BladeAngleInput = reader.ReadSByte();
+                }
+
+                if ((mask & InputDeltaTrackInput) != 0)
+                {
+                    current.TrackInput = reader.ReadBoolean();
+                }
+
+                if ((mask & InputDeltaLookInput) != 0)
+                {
+                    current.LookInput = reader.ReadBoolean();
+                }
+
+                state.PlayerInputs[ownerClientId] = ClonePlayerInput(current);
+                items.Add(current);
+            }
+
+            return items;
+        }
+
+        private static ushort GetBodyDeltaMask(PlayerBodyTransformPayload previous, PlayerBodyTransformPayload current)
+        {
+            if (previous == null)
+            {
+                return BodyDeltaFullMask;
+            }
+
+            ushort mask = 0;
+            if (!Vector3Equals(previous.Position, current.Position))
+            {
+                mask |= BodyDeltaPosition;
+            }
+
+            if (!QuaternionEquals(previous.Rotation, current.Rotation))
+            {
+                mask |= BodyDeltaRotation;
+            }
+
+            if (!FloatEquals(previous.Stamina, current.Stamina))
+            {
+                mask |= BodyDeltaStamina;
+            }
+
+            if (!FloatEquals(previous.Speed, current.Speed))
+            {
+                mask |= BodyDeltaSpeed;
+            }
+
+            if (previous.IsSprinting != current.IsSprinting)
+            {
+                mask |= BodyDeltaIsSprinting;
+            }
+
+            if (previous.IsSliding != current.IsSliding)
+            {
+                mask |= BodyDeltaIsSliding;
+            }
+
+            if (previous.IsStopping != current.IsStopping)
+            {
+                mask |= BodyDeltaIsStopping;
+            }
+
+            if (previous.IsExtendedLeft != current.IsExtendedLeft)
+            {
+                mask |= BodyDeltaIsExtendedLeft;
+            }
+
+            if (previous.IsExtendedRight != current.IsExtendedRight)
+            {
+                mask |= BodyDeltaIsExtendedRight;
+            }
+
+            return mask;
+        }
+
+        private static byte GetStickDeltaMask(StickTransformPayload previous, StickTransformPayload current)
+        {
+            if (previous == null)
+            {
+                return SimpleTransformDeltaFullMask;
+            }
+
+            byte mask = 0;
+            if (!Vector3Equals(previous.Position, current.Position))
+            {
+                mask |= SimpleTransformDeltaPosition;
+            }
+
+            if (!QuaternionEquals(previous.Rotation, current.Rotation))
+            {
+                mask |= SimpleTransformDeltaRotation;
+            }
+
+            return mask;
+        }
+
+        private static byte GetPuckDeltaMask(PuckTransformPayload previous, PuckTransformPayload current)
+        {
+            if (previous == null)
+            {
+                return SimpleTransformDeltaFullMask;
+            }
+
+            byte mask = 0;
+            if (!Vector3Equals(previous.Position, current.Position))
+            {
+                mask |= SimpleTransformDeltaPosition;
+            }
+
+            if (!QuaternionEquals(previous.Rotation, current.Rotation))
+            {
+                mask |= SimpleTransformDeltaRotation;
+            }
+
+            return mask;
+        }
+
+        private static byte GetPlayerInputDeltaMask(PlayerInputPayload previous, PlayerInputPayload current)
+        {
+            if (previous == null)
+            {
+                return InputDeltaFullMask;
+            }
+
+            byte mask = 0;
+            if (!Vector2Equals(previous.LookAngleInput, current.LookAngleInput))
+            {
+                mask |= InputDeltaLookAngle;
+            }
+
+            if (previous.BladeAngleInput != current.BladeAngleInput)
+            {
+                mask |= InputDeltaBladeAngle;
+            }
+
+            if (previous.TrackInput != current.TrackInput)
+            {
+                mask |= InputDeltaTrackInput;
+            }
+
+            if (previous.LookInput != current.LookInput)
+            {
+                mask |= InputDeltaLookInput;
+            }
+
+            return mask;
+        }
+
+        private static void ApplyDeltaLifecycleReset(DeltaTransformChunkState state, ReplayEventDto replayEvent, byte eventKind)
+        {
+            if (state == null || replayEvent == null)
+            {
+                return;
+            }
+
+            switch (eventKind)
+            {
+                case EventPlayerSpawned:
+                case EventPlayerDespawned:
+                {
+                    PlayerLifecyclePayload payload = replayEvent.Payload as PlayerLifecyclePayload;
+                    if (payload != null && payload.Player != null)
+                    {
+                        ClearPlayerDeltaState(state, payload.Player.OwnerClientId);
+                    }
+
+                    return;
+                }
+                case EventPlayerBodySpawned:
+                case EventPlayerBodyDespawned:
+                {
+                    BodyLifecyclePayload payload = replayEvent.Payload as BodyLifecyclePayload;
+                    if (payload != null)
+                    {
+                        state.PlayerBodies.Remove(payload.OwnerClientId);
+                    }
+
+                    return;
+                }
+                case EventStickSpawned:
+                case EventStickDespawned:
+                {
+                    StickSnapshotPayload payload = replayEvent.Payload as StickSnapshotPayload;
+                    if (payload != null)
+                    {
+                        state.Sticks.Remove(payload.OwnerClientId);
+                    }
+
+                    return;
+                }
+                case EventPuckSpawned:
+                case EventPuckDespawned:
+                {
+                    PuckLifecyclePayload payload = replayEvent.Payload as PuckLifecyclePayload;
+                    if (payload != null)
+                    {
+                        state.Pucks.Remove(payload.NetworkObjectId);
+                    }
+
+                    return;
+                }
+            }
+        }
+
+        private static void ClearPlayerDeltaState(DeltaTransformChunkState state, ulong ownerClientId)
+        {
+            state.PlayerBodies.Remove(ownerClientId);
+            state.Sticks.Remove(ownerClientId);
+            state.PlayerInputs.Remove(ownerClientId);
+        }
+
+        private static void ValidateDeltaBaseline<T>(T previous, int mask, int fullMask, string recordName) where T : class
+        {
+            if (previous == null && (mask & fullMask) != fullMask)
+            {
+                throw new InvalidDataException("Replay delta chunk is missing a " + recordName + " baseline.");
+            }
+        }
+
+        private static bool IsSupportedChunkEncoding(int encodingMode)
+        {
+            return encodingMode == ChunkEncodingRawEvents || encodingMode == ChunkEncodingDeltaTransformFramesV1;
+        }
+
+        private static PlayerBodyTransformPayload CloneBodyTransform(PlayerBodyTransformPayload payload)
+        {
+            payload = payload ?? new PlayerBodyTransformPayload();
+            return new PlayerBodyTransformPayload
+            {
+                OwnerClientId = payload.OwnerClientId,
+                Position = CloneVector3(payload.Position),
+                Rotation = CloneQuaternion(payload.Rotation),
+                Stamina = payload.Stamina,
+                Speed = payload.Speed,
+                IsSprinting = payload.IsSprinting,
+                IsSliding = payload.IsSliding,
+                IsStopping = payload.IsStopping,
+                IsExtendedLeft = payload.IsExtendedLeft,
+                IsExtendedRight = payload.IsExtendedRight
+            };
+        }
+
+        private static StickTransformPayload CloneStickTransform(StickTransformPayload payload)
+        {
+            payload = payload ?? new StickTransformPayload();
+            return new StickTransformPayload
+            {
+                OwnerClientId = payload.OwnerClientId,
+                Position = CloneVector3(payload.Position),
+                Rotation = CloneQuaternion(payload.Rotation)
+            };
+        }
+
+        private static PuckTransformPayload ClonePuckTransform(PuckTransformPayload payload)
+        {
+            payload = payload ?? new PuckTransformPayload();
+            return new PuckTransformPayload
+            {
+                NetworkObjectId = payload.NetworkObjectId,
+                Position = CloneVector3(payload.Position),
+                Rotation = CloneQuaternion(payload.Rotation)
+            };
+        }
+
+        private static PlayerInputPayload ClonePlayerInput(PlayerInputPayload payload)
+        {
+            payload = payload ?? new PlayerInputPayload();
+            return new PlayerInputPayload
+            {
+                OwnerClientId = payload.OwnerClientId,
+                LookAngleInput = CloneVector2(payload.LookAngleInput),
+                BladeAngleInput = payload.BladeAngleInput,
+                TrackInput = payload.TrackInput,
+                LookInput = payload.LookInput
+            };
+        }
+
+        private static Vector3Dto CloneVector3(Vector3Dto value)
+        {
+            return new Vector3Dto
+            {
+                X = value != null ? value.X : 0f,
+                Y = value != null ? value.Y : 0f,
+                Z = value != null ? value.Z : 0f
+            };
+        }
+
+        private static Vector2Dto CloneVector2(Vector2Dto value)
+        {
+            return new Vector2Dto
+            {
+                X = value != null ? value.X : 0f,
+                Y = value != null ? value.Y : 0f
+            };
+        }
+
+        private static QuaternionDto CloneQuaternion(QuaternionDto value)
+        {
+            return new QuaternionDto
+            {
+                X = value != null ? value.X : 0f,
+                Y = value != null ? value.Y : 0f,
+                Z = value != null ? value.Z : 0f,
+                W = value != null ? value.W : 1f
+            };
+        }
+
+        private static bool Vector3Equals(Vector3Dto left, Vector3Dto right)
+        {
+            return FloatEquals(left != null ? left.X : 0f, right != null ? right.X : 0f) &&
+                FloatEquals(left != null ? left.Y : 0f, right != null ? right.Y : 0f) &&
+                FloatEquals(left != null ? left.Z : 0f, right != null ? right.Z : 0f);
+        }
+
+        private static bool Vector2Equals(Vector2Dto left, Vector2Dto right)
+        {
+            return FloatEquals(left != null ? left.X : 0f, right != null ? right.X : 0f) &&
+                FloatEquals(left != null ? left.Y : 0f, right != null ? right.Y : 0f);
+        }
+
+        private static bool QuaternionEquals(QuaternionDto left, QuaternionDto right)
+        {
+            return FloatEquals(left != null ? left.X : 0f, right != null ? right.X : 0f) &&
+                FloatEquals(left != null ? left.Y : 0f, right != null ? right.Y : 0f) &&
+                FloatEquals(left != null ? left.Z : 0f, right != null ? right.Z : 0f) &&
+                FloatEquals(left != null ? left.W : 1f, right != null ? right.W : 1f);
+        }
+
+        private static bool FloatEquals(float left, float right)
+        {
+            return left.Equals(right);
+        }
+
+        internal static uint ComputeChunkChecksum(byte[] rawPayload)
+        {
+            rawPayload = rawPayload ?? new byte[0];
+            uint crc = 0xFFFFFFFFu;
+            for (int i = 0; i < rawPayload.Length; i++)
+            {
+                crc = Crc32Table[(crc ^ rawPayload[i]) & 0xFF] ^ (crc >> 8);
+            }
+
+            return ~crc;
+        }
+
+        internal static bool TryReadChunkEnvelope(BinaryReader reader, int containerVersion, out ReplayChunkIndexEntry chunk)
+        {
+            chunk = null;
+            if (reader == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                string chunkMagic = ReadFourCharacterCode(reader);
+                if (chunkMagic != ChunkMagic)
+                {
+                    return false;
+                }
+
+                ReplayChunkIndexEntry entry = new ReplayChunkIndexEntry
+                {
+                    FirstTick = reader.ReadInt32(),
+                    LastTick = reader.ReadInt32(),
+                    EventCount = reader.ReadInt32(),
+                    CompressionMode = ChunkCompressionNone,
+                    EncodingMode = ChunkEncodingRawEvents
+                };
+
+                if (containerVersion >= ChunkEnvelopeFormatVersion)
+                {
+                    entry.CompressionMode = reader.ReadInt32();
+                    entry.EncodingMode = reader.ReadInt32();
+                    entry.StoredLength = reader.ReadInt32();
+                    entry.UncompressedLength = reader.ReadInt32();
+                    entry.Checksum = reader.ReadUInt32();
+                }
+                else
+                {
+                    entry.StoredLength = reader.ReadInt32();
+                    entry.UncompressedLength = entry.StoredLength;
+                    entry.Checksum = 0;
+                }
+
+                if (entry.EventCount < 0 || entry.StoredLength < 0 || entry.UncompressedLength < 0)
+                {
+                    return false;
+                }
+
+                chunk = entry;
+                return true;
+            }
+            catch (EndOfStreamException)
+            {
+                return false;
+            }
+        }
+
+        internal static bool SupportsChunkEnvelope(int containerVersion)
+        {
+            return containerVersion >= ChunkEnvelopeFormatVersion;
+        }
+
+        private static byte[] CompressDeflate(byte[] rawPayload)
+        {
+            return CompressDeflate(rawPayload, CompressionLevel.Fastest);
+        }
+
+        private static byte[] CompressDeflate(byte[] rawPayload, CompressionLevel compressionLevel)
+        {
+            using (MemoryStream output = new MemoryStream())
+            {
+                using (DeflateStream deflate = new DeflateStream(output, compressionLevel, true))
+                {
+                    deflate.Write(rawPayload, 0, rawPayload.Length);
+                }
+
+                return output.ToArray();
+            }
+        }
+
+        private static byte[] DecompressDeflate(byte[] storedPayload, int uncompressedLength)
+        {
+            using (MemoryStream input = new MemoryStream(storedPayload, false))
+            using (DeflateStream deflate = new DeflateStream(input, CompressionMode.Decompress))
+            using (MemoryStream output = uncompressedLength > 0 ? new MemoryStream(uncompressedLength) : new MemoryStream())
+            {
+                byte[] buffer = new byte[64 * 1024];
+                while (true)
+                {
+                    int read = deflate.Read(buffer, 0, buffer.Length);
+                    if (read <= 0)
+                    {
+                        break;
+                    }
+
+                    output.Write(buffer, 0, read);
+                }
+
+                return output.ToArray();
+            }
+        }
+
+        private static uint[] CreateCrc32Table()
+        {
+            uint[] table = new uint[256];
+            for (uint i = 0; i < table.Length; i++)
+            {
+                uint crc = i;
+                for (int bit = 0; bit < 8; bit++)
+                {
+                    crc = (crc & 1u) != 0u ? 0xEDB88320u ^ (crc >> 1) : crc >> 1;
+                }
+
+                table[i] = crc;
+            }
+
+            return table;
+        }
+
+        internal struct ChunkPayloadStorage
+        {
+            public int CompressionMode;
+            public int EncodingMode;
+            public int StoredLength;
+            public int UncompressedLength;
+            public uint Checksum;
+            public byte[] StoredPayload;
+        }
+
+        private sealed class DeltaTransformChunkState
+        {
+            public readonly Dictionary<ulong, PlayerBodyTransformPayload> PlayerBodies = new Dictionary<ulong, PlayerBodyTransformPayload>();
+            public readonly Dictionary<ulong, StickTransformPayload> Sticks = new Dictionary<ulong, StickTransformPayload>();
+            public readonly Dictionary<ulong, PuckTransformPayload> Pucks = new Dictionary<ulong, PuckTransformPayload>();
+            public readonly Dictionary<ulong, PlayerInputPayload> PlayerInputs = new Dictionary<ulong, PlayerInputPayload>();
         }
 
         internal static void WriteFourCharacterCode(BinaryWriter writer, string value)

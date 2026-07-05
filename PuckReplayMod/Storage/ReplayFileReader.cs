@@ -85,6 +85,7 @@ namespace PuckReplayMod
                 : this.ReadHeader(this.ReadRoot(filePath));
             FileInfo file = new FileInfo(filePath);
             ReplayFileSummary cachedSummary = this.TryReadSummaryCache(file, summaryDirectory);
+            ReplayStorageProfileSummary storageProfile = this.ReadStorageProfile(filePath, cachedSummary);
             int goalCount;
             int markerCount;
             List<ReplayGameSegmentSummary> gameSegments;
@@ -121,6 +122,12 @@ namespace PuckReplayMod
                 IsFavorite = cachedSummary != null && cachedSummary.IsFavorite,
                 IsImported = cachedSummary != null && cachedSummary.IsImported,
                 ImportedUtcTicks = cachedSummary != null ? cachedSummary.ImportedUtcTicks : 0L,
+                CompressionProfile = storageProfile.CompressionProfile,
+                ChunkCount = storageProfile.ChunkCount,
+                CompressedChunkCount = storageProfile.CompressedChunkCount,
+                DeltaEncodedChunkCount = storageProfile.DeltaEncodedChunkCount,
+                StoredPayloadBytes = storageProfile.StoredPayloadBytes,
+                UncompressedPayloadBytes = storageProfile.UncompressedPayloadBytes,
                 IsMetadataComplete = true,
                 SummaryCacheVersion = ReplayModConstants.ReplaySummaryCacheVersion,
                 SummaryGeneratedUtcTicks = DateTime.UtcNow.Ticks,
@@ -169,6 +176,12 @@ namespace PuckReplayMod
                 IsFavorite = summary.IsFavorite,
                 IsImported = summary.IsImported,
                 ImportedUtcTicks = summary.ImportedUtcTicks,
+                CompressionProfile = summary.CompressionProfile,
+                ChunkCount = summary.ChunkCount,
+                CompressedChunkCount = summary.CompressedChunkCount,
+                DeltaEncodedChunkCount = summary.DeltaEncodedChunkCount,
+                StoredPayloadBytes = summary.StoredPayloadBytes,
+                UncompressedPayloadBytes = summary.UncompressedPayloadBytes,
                 SummaryGeneratedUtcTicks = DateTime.UtcNow.Ticks,
                 SummaryGeneratedByModVersion = ReplayModConstants.ModVersion
             };
@@ -248,6 +261,69 @@ namespace PuckReplayMod
             return ReplayBinarySerializer.LoadChunkRange(filePath, index, startTick, endTick);
         }
 
+        public ReplayStorageProfileSummary ReadStorageProfile(string filePath, ReplayFileSummary cachedSummary)
+        {
+            ReplayStorageProfileSummary profile = new ReplayStorageProfileSummary
+            {
+                CompressionProfile = "Unknown"
+            };
+
+            ReplayChunkedFileIndex index;
+            if (string.IsNullOrEmpty(filePath) ||
+                !ReplayBinarySerializer.IsBinaryReplay(filePath) ||
+                !ReplayBinarySerializer.TryReadChunkedIndex(filePath, out index) ||
+                index == null ||
+                index.Chunks == null ||
+                index.Chunks.Count == 0)
+            {
+                return profile;
+            }
+
+            profile.ChunkCount = index.Chunks.Count;
+            for (int i = 0; i < index.Chunks.Count; i++)
+            {
+                ReplayChunkIndexEntry chunk = index.Chunks[i];
+                if (chunk == null)
+                {
+                    continue;
+                }
+
+                if (chunk.CompressionMode == ReplayBinarySerializer.ChunkCompressionDeflate)
+                {
+                    profile.CompressedChunkCount++;
+                }
+
+                if (chunk.EncodingMode == ReplayBinarySerializer.ChunkEncodingDeltaTransformFramesV1)
+                {
+                    profile.DeltaEncodedChunkCount++;
+                }
+
+                profile.StoredPayloadBytes += chunk.StoredLength;
+                profile.UncompressedPayloadBytes += chunk.UncompressedLength;
+            }
+
+            bool allCompressed = profile.CompressedChunkCount > 0 && profile.CompressedChunkCount == profile.ChunkCount;
+            bool noneCompressed = profile.CompressedChunkCount == 0;
+            if (cachedSummary != null && string.Equals(cachedSummary.CompressionProfile, "Optimized", StringComparison.OrdinalIgnoreCase))
+            {
+                profile.CompressionProfile = "Optimized";
+            }
+            else if (allCompressed)
+            {
+                profile.CompressionProfile = "Compressed";
+            }
+            else if (noneCompressed)
+            {
+                profile.CompressionProfile = "Uncompressed";
+            }
+            else
+            {
+                profile.CompressionProfile = "Mixed";
+            }
+
+            return profile;
+        }
+
         private JObject ReadRoot(string filePath)
         {
             using (Stream stream = OpenReplayReadStream(filePath))
@@ -322,6 +398,12 @@ namespace PuckReplayMod
                 IsFavorite = false,
                 IsImported = false,
                 ImportedUtcTicks = 0L,
+                CompressionProfile = "Unknown",
+                ChunkCount = 0,
+                CompressedChunkCount = 0,
+                DeltaEncodedChunkCount = 0,
+                StoredPayloadBytes = 0L,
+                UncompressedPayloadBytes = 0L,
                 IsMetadataComplete = false,
                 SummaryCacheVersion = 0,
                 SummaryGeneratedUtcTicks = 0L,
@@ -377,6 +459,12 @@ namespace PuckReplayMod
                 IsFavorite = cache.IsFavorite,
                 IsImported = cache.IsImported,
                 ImportedUtcTicks = cache.ImportedUtcTicks,
+                CompressionProfile = cache.CompressionProfile,
+                ChunkCount = cache.ChunkCount,
+                CompressedChunkCount = cache.CompressedChunkCount,
+                DeltaEncodedChunkCount = cache.DeltaEncodedChunkCount,
+                StoredPayloadBytes = cache.StoredPayloadBytes,
+                UncompressedPayloadBytes = cache.UncompressedPayloadBytes,
                 IsMetadataComplete = true,
                 SummaryCacheVersion = cache.CacheVersion,
                 SummaryGeneratedUtcTicks = cache.SummaryGeneratedUtcTicks,

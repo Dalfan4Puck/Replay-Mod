@@ -265,7 +265,13 @@ namespace PuckReplayMod
             this.currentSession.Header.RecordedBy = this.GetRecorderName();
             try
             {
-                this.currentWriter = this.storage.CreateChunkedRecordingWriter(this.currentSession.Header);
+                int compressionMode = this.settings.CompressNewRecordings
+                    ? ReplayBinarySerializer.ChunkCompressionDeflate
+                    : ReplayBinarySerializer.ChunkCompressionNone;
+                int encodingMode = this.settings.UseDeltaTransformEncoding
+                    ? ReplayBinarySerializer.ChunkEncodingDeltaTransformFramesV1
+                    : ReplayBinarySerializer.ChunkEncodingRawEvents;
+                this.currentWriter = this.storage.CreateChunkedRecordingWriter(this.currentSession.Header, compressionMode, encodingMode);
             }
             catch (Exception exception)
             {

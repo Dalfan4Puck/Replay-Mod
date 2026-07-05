@@ -35,6 +35,12 @@ namespace PuckReplayMod
         public bool IsFavorite;
         public bool IsImported;
         public long ImportedUtcTicks;
+        public string CompressionProfile;
+        public int ChunkCount;
+        public int CompressedChunkCount;
+        public int DeltaEncodedChunkCount;
+        public long StoredPayloadBytes;
+        public long UncompressedPayloadBytes;
         public bool IsMetadataComplete;
         public int SummaryCacheVersion;
         public long SummaryGeneratedUtcTicks;
@@ -86,8 +92,55 @@ namespace PuckReplayMod
         public bool IsFavorite;
         public bool IsImported;
         public long ImportedUtcTicks;
+        public string CompressionProfile;
+        public int ChunkCount;
+        public int CompressedChunkCount;
+        public int DeltaEncodedChunkCount;
+        public long StoredPayloadBytes;
+        public long UncompressedPayloadBytes;
         public long SummaryGeneratedUtcTicks;
         public string SummaryGeneratedByModVersion;
+    }
+
+    public class ReplayOptimizationResult
+    {
+        public int FoundCount;
+        public int OptimizedCount;
+        public int SkippedCount;
+        public int FailedCount;
+        public bool Canceled;
+        public long OriginalBytes;
+        public long OptimizedBytes;
+        public List<string> Errors = new List<string>();
+    }
+
+    public class ReplayOptimizationProgress
+    {
+        public int FoundCount;
+        public int ProcessedCount;
+        public int OptimizedCount;
+        public int SkippedCount;
+        public int FailedCount;
+        public bool Canceled;
+        public long OriginalBytes;
+        public long OptimizedBytes;
+        public string CurrentFileName;
+        public string Message;
+
+        public ReplayOptimizationProgress Clone()
+        {
+            return (ReplayOptimizationProgress)this.MemberwiseClone();
+        }
+    }
+
+    public class ReplayStorageProfileSummary
+    {
+        public string CompressionProfile;
+        public int ChunkCount;
+        public int CompressedChunkCount;
+        public int DeltaEncodedChunkCount;
+        public long StoredPayloadBytes;
+        public long UncompressedPayloadBytes;
     }
 
     public class ReplayTimelineEntrySummary

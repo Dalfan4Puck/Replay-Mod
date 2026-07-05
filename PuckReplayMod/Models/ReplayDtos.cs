@@ -63,6 +63,11 @@ namespace PuckReplayMod
         public int EventCount;
         public long Offset;
         public int Length;
+        public int CompressionMode;
+        public int EncodingMode;
+        public int StoredLength;
+        public int UncompressedLength;
+        public uint Checksum;
     }
 
     [Serializable]

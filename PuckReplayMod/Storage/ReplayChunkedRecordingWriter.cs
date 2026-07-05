@@ -10,7 +10,6 @@ namespace PuckReplayMod
     {
         private const int MaxEventsPerChunk = 300;
         private const int MaxChunkPayloadBytes = 1024 * 1024;
-
         private readonly string tempPath;
         private readonly FileStream tempStream;
         private readonly BinaryWriter tempWriter;
@@ -18,6 +17,8 @@ namespace PuckReplayMod
         private readonly ReplayRecoveryManifest recoveryManifest;
         private readonly MemoryStream chunkPayload;
         private readonly BinaryWriter chunkWriter;
+        private readonly int compressionMode;
+        private readonly int encodingMode;
         private readonly List<ReplayChunkRecord> chunks = new List<ReplayChunkRecord>();
         private readonly List<ReplayKeyframeDto> keyframes = new List<ReplayKeyframeDto>();
         private bool disposed;
@@ -26,6 +27,16 @@ namespace PuckReplayMod
         private int currentChunkEventCount;
 
         public ReplayChunkedRecordingWriter(string tempPath, ReplayHeaderDto header)
+            : this(tempPath, header, ReplayBinarySerializer.ChunkCompressionNone)
+        {
+        }
+
+        public ReplayChunkedRecordingWriter(string tempPath, ReplayHeaderDto header, int compressionMode)
+            : this(tempPath, header, compressionMode, ReplayBinarySerializer.ChunkEncodingRawEvents)
+        {
+        }
+
+        public ReplayChunkedRecordingWriter(string tempPath, ReplayHeaderDto header, int compressionMode, int encodingMode)
         {
             if (string.IsNullOrEmpty(tempPath))
             {
@@ -33,6 +44,12 @@ namespace PuckReplayMod
             }
 
             this.tempPath = tempPath;
+            this.compressionMode = compressionMode == ReplayBinarySerializer.ChunkCompressionDeflate
+                ? ReplayBinarySerializer.ChunkCompressionDeflate
+                : ReplayBinarySerializer.ChunkCompressionNone;
+            this.encodingMode = encodingMode == ReplayBinarySerializer.ChunkEncodingDeltaTransformFramesV1
+                ? ReplayBinarySerializer.ChunkEncodingDeltaTransformFramesV1
+                : ReplayBinarySerializer.ChunkEncodingRawEvents;
             this.recoveryPath = tempPath + ".recovery.json";
             this.recoveryManifest = new ReplayRecoveryManifest
             {
@@ -152,6 +169,11 @@ namespace PuckReplayMod
                     finalWriter.Write(chunk.EventCount);
                     finalWriter.Write(chunk.FinalOffset);
                     finalWriter.Write(chunk.Length);
+                    finalWriter.Write(chunk.CompressionMode);
+                    finalWriter.Write(chunk.EncodingMode);
+                    finalWriter.Write(chunk.StoredLength);
+                    finalWriter.Write(chunk.UncompressedLength);
+                    finalWriter.Write(chunk.Checksum);
                 }
 
                 ReplayBinarySerializer.WriteFourCharacterCode(finalWriter, ReplayBinarySerializer.FooterMagic);
@@ -194,13 +216,18 @@ namespace PuckReplayMod
 
             this.chunkWriter.Flush();
             byte[] payload = this.chunkPayload.ToArray();
+            ReplayBinarySerializer.ChunkPayloadStorage storedPayload = ReplayBinarySerializer.CreateChunkPayloadStorage(payload, this.compressionMode, this.encodingMode);
             long tempOffset = this.tempStream.Position;
             ReplayBinarySerializer.WriteFourCharacterCode(this.tempWriter, ReplayBinarySerializer.ChunkMagic);
             this.tempWriter.Write(this.currentChunkFirstTick);
             this.tempWriter.Write(this.currentChunkLastTick);
             this.tempWriter.Write(this.currentChunkEventCount);
-            this.tempWriter.Write(payload.Length);
-            this.tempWriter.Write(payload);
+            this.tempWriter.Write(storedPayload.CompressionMode);
+            this.tempWriter.Write(storedPayload.EncodingMode);
+            this.tempWriter.Write(storedPayload.StoredLength);
+            this.tempWriter.Write(storedPayload.UncompressedLength);
+            this.tempWriter.Write(storedPayload.Checksum);
+            this.tempWriter.Write(storedPayload.StoredPayload);
             this.tempWriter.Flush();
             try
             {
@@ -217,7 +244,12 @@ namespace PuckReplayMod
                 LastTick = this.currentChunkLastTick,
                 EventCount = this.currentChunkEventCount,
                 TempOffset = tempOffset,
-                Length = (int)(this.tempStream.Position - tempOffset)
+                Length = (int)(this.tempStream.Position - tempOffset),
+                CompressionMode = storedPayload.CompressionMode,
+                EncodingMode = storedPayload.EncodingMode,
+                StoredLength = storedPayload.StoredLength,
+                UncompressedLength = storedPayload.UncompressedLength,
+                Checksum = storedPayload.Checksum
             });
 
             this.chunkPayload.SetLength(0L);
@@ -295,6 +327,11 @@ namespace PuckReplayMod
             public long TempOffset;
             public long FinalOffset;
             public int Length;
+            public int CompressionMode;
+            public int EncodingMode;
+            public int StoredLength;
+            public int UncompressedLength;
+            public uint Checksum;
         }
     }
 }
