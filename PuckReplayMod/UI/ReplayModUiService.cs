@@ -1960,7 +1960,7 @@ namespace PuckReplayMod
 
             return this.settings != null &&
                 this.settings.PlaybackUiInputMode == ReplayPlaybackUiInputMode.Hold &&
-                this.IsKeyHeld(this.settings.PlaybackUiInputKey);
+                this.IsKeyHeld(this.settings.PlaybackUiInputHotkey);
         }
 
         private void OnPlaybackSpeedChanged(string value)
@@ -3021,7 +3021,7 @@ namespace PuckReplayMod
         {
             VisualElement target = evt != null ? evt.target as VisualElement : null;
             string targetName = target != null ? (string.IsNullOrEmpty(target.name) ? target.GetType().Name : target.name) : "unknown";
-            bool keyHeld = this.settings != null && this.IsKeyHeld(this.settings.PlaybackUiInputKey);
+            bool keyHeld = this.settings != null && this.IsKeyHeld(this.settings.PlaybackUiInputHotkey);
             return "target=" + targetName +
                 ", active=" + this.playbackUiInputActive +
                 ", mode=" + (this.settings != null ? this.settings.PlaybackUiInputMode.ToString() : "none") +
@@ -4021,9 +4021,9 @@ namespace PuckReplayMod
             bool previous = this.playbackUiInputActive;
             if (this.settings.PlaybackUiInputMode == ReplayPlaybackUiInputMode.Hold)
             {
-                this.playbackUiInputActive = this.IsKeyHeld(this.settings.PlaybackUiInputKey);
+                this.playbackUiInputActive = this.IsKeyHeld(this.settings.PlaybackUiInputHotkey);
             }
-            else if (this.IsKeyPressed(this.settings.PlaybackUiInputKey))
+            else if (this.IsKeyPressed(this.settings.PlaybackUiInputHotkey))
             {
                 this.playbackUiInputActive = !this.playbackUiInputActive;
             }
@@ -4042,7 +4042,7 @@ namespace PuckReplayMod
                 return;
             }
 
-            if (!this.IsKeyPressed(this.settings.CaptureModeKey))
+            if (!this.IsKeyPressed(this.settings.CaptureModeHotkey))
             {
                 return;
             }
@@ -4062,7 +4062,7 @@ namespace PuckReplayMod
 
         private string GetPlaybackCaptureModeButtonText()
         {
-            string keyText = this.settings != null ? FormatKey(this.settings.CaptureModeKey) : "F10";
+            string keyText = this.settings != null ? this.settings.CaptureModeHotkey.Format() : "F1";
             return (this.captureModeActive ? "Show UI" : "Hide UI") + " (" + keyText + ")";
         }
 
@@ -4213,14 +4213,14 @@ namespace PuckReplayMod
                 return;
             }
 
-            if (this.IsKeyPressed(this.settings.ToggleStatusBadgeKey))
+            if (this.IsKeyPressed(this.settings.ToggleStatusBadgeHotkey))
             {
                 this.settings.ShowStatusIndicator = !this.settings.ShowStatusIndicator;
                 this.settings.Save();
                 this.RefreshStatusIndicator();
             }
 
-            if (this.IsKeyPressed(this.settings.ToggleReplayTimeKey))
+            if (this.IsKeyPressed(this.settings.ToggleReplayTimeHotkey))
             {
                 this.settings.ShowPlaybackTimeline = !this.settings.ShowPlaybackTimeline;
                 this.settings.Save();
@@ -4230,36 +4230,17 @@ namespace PuckReplayMod
 
         private bool IsKeyPressed(KeyCode keyCode)
         {
-            Keyboard keyboard = Keyboard.current;
-            if (keyboard == null)
-            {
-                return false;
-            }
-
-            Key key;
-            if (!TryConvertKey(keyCode, out key))
-            {
-                return false;
-            }
-
-            return keyboard[key] != null && keyboard[key].wasPressedThisFrame;
+            return ReplayHotkeyInput.WasPressedThisFrame(ReplayHotkey.FromKey(keyCode));
         }
 
-        private bool IsKeyHeld(KeyCode keyCode)
+        private bool IsKeyPressed(ReplayHotkey hotkey)
         {
-            Keyboard keyboard = Keyboard.current;
-            if (keyboard == null)
-            {
-                return false;
-            }
+            return ReplayHotkeyInput.WasPressedThisFrame(hotkey);
+        }
 
-            Key key;
-            if (!TryConvertKey(keyCode, out key))
-            {
-                return false;
-            }
-
-            return keyboard[key] != null && keyboard[key].isPressed;
+        private bool IsKeyHeld(ReplayHotkey hotkey)
+        {
+            return ReplayHotkeyInput.IsHeld(hotkey);
         }
 
         private bool IsScoreboardHeld()
@@ -4277,47 +4258,6 @@ namespace PuckReplayMod
 
             Keyboard keyboard = Keyboard.current;
             return keyboard != null && keyboard.tabKey != null && keyboard.tabKey.isPressed;
-        }
-
-        private static bool TryConvertKey(KeyCode keyCode, out Key key)
-        {
-            string keyName = keyCode.ToString();
-            if (keyName.StartsWith("Alpha", StringComparison.Ordinal))
-            {
-                keyName = "Digit" + keyName.Substring("Alpha".Length);
-            }
-            else if (keyName.EndsWith("Control", StringComparison.Ordinal))
-            {
-                keyName = keyName.Substring(0, keyName.Length - "Control".Length) + "Ctrl";
-            }
-
-            if (Enum.TryParse(keyName, true, out key))
-            {
-                return key != Key.None;
-            }
-
-            return false;
-        }
-
-        private static string FormatKey(KeyCode keyCode)
-        {
-            switch (keyCode)
-            {
-                case KeyCode.LeftAlt:
-                    return "Left Alt";
-                case KeyCode.RightAlt:
-                    return "Right Alt";
-                case KeyCode.LeftControl:
-                    return "Left Ctrl";
-                case KeyCode.RightControl:
-                    return "Right Ctrl";
-                case KeyCode.LeftShift:
-                    return "Left Shift";
-                case KeyCode.RightShift:
-                    return "Right Shift";
-                default:
-                    return keyCode.ToString();
-            }
         }
 
         private void Event_HideManager(Dictionary<string, object> message)

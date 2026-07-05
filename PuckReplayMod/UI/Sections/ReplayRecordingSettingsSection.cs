@@ -22,7 +22,6 @@ namespace PuckReplayMod
                 delegate(string value)
             {
                 ui.Settings.RecordingMode = ParseRecordingMode(value);
-                ui.Settings.AutoRecord = ui.Settings.RecordingMode == ReplayRecordingMode.AutomaticSave;
                 ui.SaveSettings();
                 ui.RefreshLibraryText();
                 ui.RefreshStatusIndicator();
@@ -251,23 +250,5 @@ namespace PuckReplayMod
             return Mathf.Max(1, tickRate) * 2.9f;
         }
 
-        internal static List<string> GetFunctionKeyChoices()
-        {
-            return new List<string>
-            {
-                "F1",
-                "F2",
-                "F3",
-                "F4",
-                "F5",
-                "F6",
-                "F7",
-                "F8",
-                "F9",
-                "F10",
-                "F11",
-                "F12"
-            };
-        }
     }
 }

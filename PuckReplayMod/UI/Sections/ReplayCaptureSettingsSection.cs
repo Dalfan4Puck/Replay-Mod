@@ -4,28 +4,8 @@ namespace PuckReplayMod
 {
     internal static class ReplayCaptureSettingsSection
     {
-        public static void Create(ReplayModUiService ui, VisualElement parent)
-        {
-            parent.Add(ReplayUiTools.CreateSectionTitle("Capture Mode"));
-            parent.Add(ReplayUiTools.CreateNote("Capture Mode gives you a clean replay view for highlights and montage recording. It only hides UI while replay playback is active."));
-
-            AddCaptureSettings(ui, parent);
-        }
-
         public static void AddCaptureSettings(ReplayModUiService ui, VisualElement parent)
         {
-            parent.Add(ReplayUiTools.CreateHeader("Quick Toggle"));
-
-            parent.Add(ReplayUiTools.CreateToggleRow(
-                "Capture Mode active",
-                "Turns the clean-screen mode on or off for the current replay session.",
-                ui.CaptureModeActive,
-                delegate(bool value)
-            {
-                ui.SetCaptureModeActive(value);
-            }));
-
-            parent.Add(ReplayUiTools.CreateSeparator());
             parent.Add(ReplayUiTools.CreateHeader("Hidden While Active"));
 
             parent.Add(ReplayUiTools.CreateToggleRow(

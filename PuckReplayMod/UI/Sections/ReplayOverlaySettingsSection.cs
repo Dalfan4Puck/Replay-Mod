@@ -51,6 +51,7 @@ namespace PuckReplayMod
 
             parent.Add(ReplayUiTools.CreateSeparator());
             parent.Add(ReplayUiTools.CreateHeader("Replay Manager Window"));
+            parent.Add(ReplayUiTools.CreateNote("Adjust the Replay Manager window itself. Size changes give the window more room; scale changes make the whole interface larger or smaller. Press Apply when the layout feels right."));
             ReplayInterfaceSettingsSection.AddInterfaceSettings(ui, parent);
         }
 
@@ -61,8 +62,7 @@ namespace PuckReplayMod
                 "Always",
                 "Recording and playback",
                 "Recording only",
-                "With scoreboard",
-                "Hidden"
+                "With scoreboard"
             };
         }
 
@@ -88,7 +88,7 @@ namespace PuckReplayMod
                 case ReplayIndicatorVisibility.ScoreboardOnly:
                     return "With scoreboard";
                 case ReplayIndicatorVisibility.Hidden:
-                    return "Hidden";
+                    return "Always";
                 default:
                     return "Always";
             }
@@ -105,7 +105,7 @@ namespace PuckReplayMod
                 case "With scoreboard":
                     return ReplayIndicatorVisibility.ScoreboardOnly;
                 case "Hidden":
-                    return ReplayIndicatorVisibility.Hidden;
+                    return ReplayIndicatorVisibility.Always;
                 default:
                     return ReplayIndicatorVisibility.Always;
             }

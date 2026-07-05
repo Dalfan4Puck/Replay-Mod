@@ -151,17 +151,17 @@ namespace PuckReplayMod
                 }
             }
 
-            if (this.IsKeyPressed(this.settings.ManualRecordingKey))
+            if (this.IsHotkeyPressed(this.settings.ManualRecordingHotkey))
             {
                 this.ToggleManualRecording();
             }
 
-            if (this.settings.EnableInstantReplay && this.IsKeyPressed(this.settings.InstantReplayKey))
+            if (this.settings.EnableInstantReplay && this.IsHotkeyPressed(this.settings.InstantReplayHotkey))
             {
                 this.SaveInstantReplay();
             }
 
-            if (this.IsRecording && this.IsKeyPressed(this.settings.MarkerKey))
+            if (this.IsRecording && this.IsHotkeyPressed(this.settings.MarkerHotkey))
             {
                 this.AddMarker();
             }
@@ -2293,23 +2293,11 @@ namespace PuckReplayMod
             }
         }
 
-        private bool IsKeyPressed(KeyCode keyCode)
+        private bool IsHotkeyPressed(ReplayHotkey hotkey)
         {
             try
             {
-                Keyboard keyboard = Keyboard.current;
-                if (keyboard == null)
-                {
-                    return false;
-                }
-
-                Key key;
-                if (!this.TryConvertKey(keyCode, out key))
-                {
-                    return false;
-                }
-
-                return keyboard[key] != null && keyboard[key].wasPressedThisFrame;
+                return ReplayHotkeyInput.WasPressedThisFrame(hotkey);
             }
             catch (Exception exception)
             {
@@ -2321,22 +2309,6 @@ namespace PuckReplayMod
 
                 return false;
             }
-        }
-
-        private bool TryConvertKey(KeyCode keyCode, out Key key)
-        {
-            string keyName = keyCode.ToString();
-            if (keyName.StartsWith("Alpha", StringComparison.Ordinal))
-            {
-                keyName = "Digit" + keyName.Substring("Alpha".Length);
-            }
-
-            if (Enum.TryParse(keyName, true, out key))
-            {
-                return key != Key.None;
-            }
-
-            return false;
         }
 
         private bool IsInGame()
