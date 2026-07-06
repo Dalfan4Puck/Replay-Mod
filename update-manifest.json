@@ -1,9 +1,14 @@
 {
-  "latestVersion": "0.2.0",
-  "minimumRecommendedVersion": "0.2.0",
+  "latestVersion": "1.0.0",
+  "minimumRecommendedVersion": "1.0.0",
   "downloadUrl": "https://steamcommunity.com/sharedfiles/filedetails/?id=3726818657",
-  "notes": "- Added lossless replay file-size optimizations: Deflate chunk compression, per-chunk checksums, and transform-frame delta encoding.\n- Enabled compression and delta encoding by default for new recordings while preserving exact recorded replay data.\n- Added replay compression badges plus individual and library-wide Optimize actions with progress, cancel support, and a backup warning.\n- Added modifier-aware hotkeys with Ctrl, Alt, and Shift combinations, duplicate binding warnings, and safer default hotkeys that avoid Puck's hidden F5-F8 debug bindings.\n- Cleaned up deprecated settings controls and clarified the Recording, Playback, Display / Interface, and Hotkeys sections.\n- Fixed automatic Save When Game Ends behavior for multi-game server sessions so Replay Mod waits for the next real game start instead of recording postgame/warmup fragments.",
+  "notes": "- Established Replay Mod 1.0.0 as the recommended public baseline for Puck 897.\n- Added dedicated-server recording support from the same DLL, with server-local config and replay storage.\n- Added server replay chat commands: /replay help, /replay status, /replay vote, /vr, /replay start, /replay stop, /sr, and /replay discard.\n- Added server automatic recording options for game start, game end, interrupted game restarts, minimum players, minimum interrupted replay length, storage limits, and chat announcements.\n- Added SERVER replay library badges and client-side playback support for copied server replay files.\n- Preserved the optimized v6 replay format with Deflate compression, checksums, delta encoding, keyframes, fast seeking, lazy loading, and recovery support.",
   "releases": [
+    {
+      "version": "1.0.0",
+      "date": "2026-07-06",
+      "notes": "- Established Replay Mod 1.0.0 as the recommended public baseline for Puck 897.\n- Added dedicated-server recording support from the same DLL, with server-local config and replay storage.\n- Added server replay chat commands: /replay help, /replay status, /replay vote, /vr, /replay start, /replay stop, /sr, and /replay discard.\n- Added server automatic recording options for game start, game end, interrupted game restarts, minimum players, minimum interrupted replay length, storage limits, and chat announcements.\n- Added SERVER replay library badges and client-side playback support for copied server replay files.\n- Preserved the optimized v6 replay format with Deflate compression, checksums, delta encoding, keyframes, fast seeking, lazy loading, and recovery support."
+    },
     {
       "version": "0.2.0",
       "date": "2026-07-05",
