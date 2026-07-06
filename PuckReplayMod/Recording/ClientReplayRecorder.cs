@@ -96,6 +96,30 @@ namespace PuckReplayMod
             }
         }
 
+        public float CurrentElapsedSeconds
+        {
+            get { return this.currentTick / (float)Math.Max(1, this.CurrentTickRate); }
+        }
+
+        public float InstantReplayBufferedSeconds
+        {
+            get
+            {
+                if (!this.IsInstantReplayBuffering)
+                {
+                    return 0f;
+                }
+
+                int maxBufferSeconds = this.settings != null ? Mathf.Clamp(this.settings.InstantReplayLengthSeconds, 30, 300) : 0;
+                if (maxBufferSeconds <= 0)
+                {
+                    return this.CurrentElapsedSeconds;
+                }
+
+                return Mathf.Min(this.CurrentElapsedSeconds, maxBufferSeconds);
+            }
+        }
+
         public bool IsRecordingSuppressed
         {
             get { return this.isRecordingSuppressed; }

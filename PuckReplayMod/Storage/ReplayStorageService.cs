@@ -14,6 +14,8 @@ namespace PuckReplayMod
 {
     public class ReplayStorageService
     {
+        private const string DefaultStorageDirectoryName = "PuckReplayMod";
+
         public string RootDirectory { get; private set; }
 
         public string ReplaysDirectory { get; private set; }
@@ -30,7 +32,23 @@ namespace PuckReplayMod
 
         public void Initialize()
         {
-            this.RootDirectory = Path.Combine(Application.persistentDataPath, "PuckReplayMod");
+            this.Initialize(Path.Combine(Application.persistentDataPath, DefaultStorageDirectoryName));
+        }
+
+        public void Initialize(ReplayRuntimeMode runtimeMode)
+        {
+            if (runtimeMode == ReplayRuntimeMode.DedicatedServer)
+            {
+                this.Initialize(ResolveServerStorageRootDirectory());
+                return;
+            }
+
+            this.Initialize();
+        }
+
+        public void Initialize(string rootDirectory)
+        {
+            this.RootDirectory = Path.GetFullPath(rootDirectory);
             this.ReplaysDirectory = Path.Combine(this.RootDirectory, "Replays");
             this.SummariesDirectory = Path.Combine(this.RootDirectory, "Summaries");
             this.TempDirectory = Path.Combine(this.RootDirectory, "Temp");
@@ -43,6 +61,59 @@ namespace PuckReplayMod
             Directory.CreateDirectory(this.TempDirectory);
             Directory.CreateDirectory(this.ImportsDirectory);
             Directory.CreateDirectory(this.ExportsDirectory);
+            ReplayModLog.Info("Replay storage initialized at " + this.RootDirectory);
+        }
+
+        private static string ResolveServerStorageRootDirectory()
+        {
+            string explicitPath = GetFirstCommandLineArgument(
+                "--puckReplayModStoragePath",
+                "--puckReplayModStorageDirectory",
+                "--replayModStoragePath",
+                "--replayServerStoragePath");
+
+            if (string.IsNullOrEmpty(explicitPath))
+            {
+                explicitPath = GetFirstEnvironmentVariable(
+                    "PUCK_REPLAY_MOD_STORAGE_PATH",
+                    "PUCK_REPLAY_MOD_STORAGE_DIR",
+                    "PUCK_REPLAY_SERVER_STORAGE_PATH");
+            }
+
+            if (!string.IsNullOrEmpty(explicitPath))
+            {
+                return explicitPath;
+            }
+
+            return Path.Combine(Path.GetFullPath("."), DefaultStorageDirectoryName);
+        }
+
+        private static string GetFirstCommandLineArgument(params string[] names)
+        {
+            for (int i = 0; i < names.Length; i++)
+            {
+                string value = global::Utils.GetCommandLineArgument(names[i], null);
+                if (!string.IsNullOrEmpty(value))
+                {
+                    return value;
+                }
+            }
+
+            return null;
+        }
+
+        private static string GetFirstEnvironmentVariable(params string[] names)
+        {
+            for (int i = 0; i < names.Length; i++)
+            {
+                string value = Environment.GetEnvironmentVariable(names[i]);
+                if (!string.IsNullOrEmpty(value))
+                {
+                    return value;
+                }
+            }
+
+            return null;
         }
 
         public string SaveReplay(ReplaySessionData session)
@@ -100,13 +171,13 @@ namespace PuckReplayMod
             return new ReplayChunkedRecordingWriter(Path.Combine(this.TempDirectory, tempName), header, compressionMode, encodingMode);
         }
 
-        public Task<ReplaySaveResult> FinalizeChunkedReplayAsync(ReplayChunkedRecordingWriter writer, ReplayHeaderDto header, int minimumLengthSeconds, int storageLimitMb)
+        public Task<ReplaySaveResult> FinalizeChunkedReplayAsync(ReplayChunkedRecordingWriter writer, ReplayHeaderDto header, int minimumLengthSeconds, int storageLimitMb, string recordingSource = ReplayModConstants.RecordingSourceRecording)
         {
             return Task.Run(delegate
             {
                 lock (this.saveLock)
                 {
-                    return this.FinalizeChunkedReplayCore(writer, header, minimumLengthSeconds, storageLimitMb);
+                    return this.FinalizeChunkedReplayCore(writer, header, minimumLengthSeconds, storageLimitMb, recordingSource);
                 }
             });
         }
@@ -180,8 +251,8 @@ namespace PuckReplayMod
             string stamp = header != null && header.StartedUtcTicks > 0L
                 ? new DateTime(header.StartedUtcTicks, DateTimeKind.Utc).ToString("yyyyMMdd_HHmmss")
                 : DateTime.UtcNow.ToString("yyyyMMdd_HHmmss");
-            bool isInstantReplay = string.Equals(recordingSource, ReplayModConstants.RecordingSourceInstantReplay, StringComparison.OrdinalIgnoreCase);
-            string filePrefix = isInstantReplay ? "instant_replay_" : "replay_";
+            string normalizedRecordingSource = NormalizeRecordingSource(recordingSource);
+            string filePrefix = GetReplayFilePrefix(normalizedRecordingSource);
             string finalPath = this.GetUniqueFilePath(this.ReplaysDirectory, filePrefix + stamp + ReplayModConstants.ReplayFileExtension);
             ReplayChunkedRecordingWriter writer = null;
 
@@ -217,9 +288,7 @@ namespace PuckReplayMod
                 writer = null;
                 ReplayFileReader reader = new ReplayFileReader();
                 ReplayFileSummary summary = reader.ReadSummary(finalPath, this.SummariesDirectory);
-                summary.RecordingSource = isInstantReplay
-                    ? ReplayModConstants.RecordingSourceInstantReplay
-                    : ReplayModConstants.RecordingSourceRecording;
+                summary.RecordingSource = normalizedRecordingSource;
                 reader.WriteSummaryCache(summary, this.SummariesDirectory);
 
                 if (minimumLengthSeconds > 0)
@@ -277,13 +346,14 @@ namespace PuckReplayMod
             }
         }
 
-        private ReplaySaveResult FinalizeChunkedReplayCore(ReplayChunkedRecordingWriter writer, ReplayHeaderDto header, int minimumLengthSeconds, int storageLimitMb)
+        private ReplaySaveResult FinalizeChunkedReplayCore(ReplayChunkedRecordingWriter writer, ReplayHeaderDto header, int minimumLengthSeconds, int storageLimitMb, string recordingSource)
         {
             Stopwatch stopwatch = Stopwatch.StartNew();
             string stamp = header != null && header.StartedUtcTicks > 0L
                 ? new DateTime(header.StartedUtcTicks, DateTimeKind.Utc).ToString("yyyyMMdd_HHmmss")
                 : DateTime.UtcNow.ToString("yyyyMMdd_HHmmss");
-            string finalPath = this.GetUniqueFilePath(this.ReplaysDirectory, "replay_" + stamp + ReplayModConstants.ReplayFileExtension);
+            string normalizedRecordingSource = NormalizeRecordingSource(recordingSource);
+            string finalPath = this.GetUniqueFilePath(this.ReplaysDirectory, GetReplayFilePrefix(normalizedRecordingSource) + stamp + ReplayModConstants.ReplayFileExtension);
 
             try
             {
@@ -293,7 +363,10 @@ namespace PuckReplayMod
                 }
 
                 writer.Complete(finalPath, header);
-                new ReplayFileReader().ReadSummary(finalPath, this.SummariesDirectory);
+                ReplayFileReader reader = new ReplayFileReader();
+                ReplayFileSummary summary = reader.ReadSummary(finalPath, this.SummariesDirectory);
+                summary.RecordingSource = normalizedRecordingSource;
+                reader.WriteSummaryCache(summary, this.SummariesDirectory);
 
                 if (minimumLengthSeconds > 0)
                 {
@@ -348,6 +421,36 @@ namespace PuckReplayMod
                     ElapsedMilliseconds = stopwatch.ElapsedMilliseconds
                 };
             }
+        }
+
+        private static string NormalizeRecordingSource(string recordingSource)
+        {
+            if (string.Equals(recordingSource, ReplayModConstants.RecordingSourceInstantReplay, StringComparison.OrdinalIgnoreCase))
+            {
+                return ReplayModConstants.RecordingSourceInstantReplay;
+            }
+
+            if (string.Equals(recordingSource, ReplayModConstants.RecordingSourceServerReplay, StringComparison.OrdinalIgnoreCase))
+            {
+                return ReplayModConstants.RecordingSourceServerReplay;
+            }
+
+            return ReplayModConstants.RecordingSourceRecording;
+        }
+
+        private static string GetReplayFilePrefix(string recordingSource)
+        {
+            if (string.Equals(recordingSource, ReplayModConstants.RecordingSourceInstantReplay, StringComparison.OrdinalIgnoreCase))
+            {
+                return "instant_replay_";
+            }
+
+            if (string.Equals(recordingSource, ReplayModConstants.RecordingSourceServerReplay, StringComparison.OrdinalIgnoreCase))
+            {
+                return "server_replay_";
+            }
+
+            return "replay_";
         }
 
         public List<ReplayRecoveryCandidate> GetRecoverableRecordings()

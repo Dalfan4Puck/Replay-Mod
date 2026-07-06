@@ -12,9 +12,10 @@ namespace PuckReplayMod
         public const string ReplayBinaryMagic = "PRB1";
         public const string RecordingSourceRecording = "Recording";
         public const string RecordingSourceInstantReplay = "InstantReplay";
+        public const string RecordingSourceServerReplay = "ServerReplay";
         public const int ReplayDtoFormatVersion = 4;
         public const int ReplayBinaryFormatVersion = 6;
-        public const int ReplaySummaryCacheVersion = 8;
+        public const int ReplaySummaryCacheVersion = 9;
         public const string UpdateManifestUrl = "https://raw.githubusercontent.com/JohnEaganFS/Replay-Mod/main/update-manifest.json";
         public const string UpdateDownloadUrl = "https://steamcommunity.com/sharedfiles/filedetails/?id=3726818657";
     }

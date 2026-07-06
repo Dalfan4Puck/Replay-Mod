@@ -19,6 +19,7 @@ namespace PuckReplayMod
             gameSegments = new List<ReplayGameSegmentSummary>();
             HashSet<int> periodStarts = new HashSet<int>();
             HashSet<int> periodEnds = new HashSet<int>();
+            HashSet<string> derivedGoalKeys = new HashSet<string>();
             ReplayGameSegmentSummary activeGame = null;
             GameStatePayload latestGameState = null;
             if (session == null || session.Events == null)
@@ -26,6 +27,7 @@ namespace PuckReplayMod
                 return entries;
             }
 
+            bool hasExplicitGoals = HasExplicitGoalEvents(session.Events);
             for (int i = 0; i < session.Events.Count; i++)
             {
                 ReplayEventDto replayEvent = session.Events[i];
@@ -67,9 +69,15 @@ namespace PuckReplayMod
                     {
                         periodStarts.Clear();
                         periodEnds.Clear();
+                        derivedGoalKeys.Clear();
                     }
 
                     AddPeriodTimelineEntries(entries, periodStarts, periodEnds, tick, gameState);
+                    if (!hasExplicitGoals)
+                    {
+                        TryAddDerivedGoalTimelineEntry(entries, derivedGoalKeys, tick, gameState, ref goalCount);
+                    }
+
                     ApplyGameSegmentState(gameSegments, ref activeGame, tick, gameState);
                     if (gameState != null)
                     {
@@ -83,6 +91,11 @@ namespace PuckReplayMod
                     {
                         int tick = Math.Max(0, replayEvent.Tick);
                         AddPeriodTimelineEntries(entries, periodStarts, periodEnds, tick, snapshot.GameState);
+                        if (!hasExplicitGoals)
+                        {
+                            TryAddDerivedGoalTimelineEntry(entries, derivedGoalKeys, tick, snapshot.GameState, ref goalCount);
+                        }
+
                         ApplyGameSegmentState(gameSegments, ref activeGame, tick, snapshot.GameState);
                         if (snapshot.GameState != null)
                         {
@@ -109,6 +122,60 @@ namespace PuckReplayMod
                 return string.Compare(left.Type, right.Type, StringComparison.Ordinal);
             });
             return entries;
+        }
+
+        private static bool HasExplicitGoalEvents(List<ReplayEventDto> events)
+        {
+            if (events == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < events.Count; i++)
+            {
+                if (events[i] != null && events[i].Type == "GoalScored")
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static void TryAddDerivedGoalTimelineEntry(
+            List<ReplayTimelineEntrySummary> entries,
+            HashSet<string> derivedGoalKeys,
+            int tick,
+            GameStatePayload gameState,
+            ref int goalCount)
+        {
+            if (entries == null || derivedGoalKeys == null || gameState == null || !IsScorePhase(gameState.Phase))
+            {
+                return;
+            }
+
+            string team = gameState.Phase == "BlueScore" ? "Blue" : "Red";
+            string key = gameState.Period + ":" + team + ":" + Math.Max(0, gameState.BlueScore) + ":" + Math.Max(0, gameState.RedScore);
+            if (!derivedGoalKeys.Add(key))
+            {
+                return;
+            }
+
+            goalCount++;
+            string label = team + " goal (" + Math.Max(0, gameState.BlueScore) + "-" + Math.Max(0, gameState.RedScore) + ")";
+            entries.Add(new ReplayTimelineEntrySummary
+            {
+                Tick = Math.Max(0, tick),
+                Type = "Goal",
+                Team = team,
+                Label = label,
+                Tooltip = label + " | Derived from recorded game state."
+            });
+        }
+
+        private static bool IsScorePhase(string phase)
+        {
+            return phase == "BlueScore" || phase == "RedScore";
         }
 
         private static string FormatGoalLabel(GoalScoredPayload goal)

@@ -174,6 +174,69 @@ namespace PuckReplayMod
         }
     }
 
+    [HarmonyPatch]
+    public static class ReplayServerChatCommandGameModeFallbackPatch
+    {
+        public static IEnumerable<MethodBase> TargetMethods()
+        {
+            MethodInfo method = AccessTools.Method(typeof(StandardGameMode<PublicGameModeConfig>), "OnChatCommand");
+            if (method != null)
+            {
+                yield return method;
+            }
+
+            method = AccessTools.Method(typeof(StandardGameMode<CompetitiveGameModeConfig>), "OnChatCommand");
+            if (method != null)
+            {
+                yield return method;
+            }
+
+            method = AccessTools.Method(typeof(BaseGameMode<PublicGameModeConfig>), "OnChatCommand");
+            if (method != null)
+            {
+                yield return method;
+            }
+
+            method = AccessTools.Method(typeof(BaseGameMode<CompetitiveGameModeConfig>), "OnChatCommand");
+            if (method != null)
+            {
+                yield return method;
+            }
+        }
+
+        [HarmonyPrefix]
+        public static bool Prefix(object __instance, Player player, string command, string[] args)
+        {
+            if (!ServerReplayCommandService.IsReplayCommand(command))
+            {
+                return true;
+            }
+
+            return !ServerReplayCommandService.TryHandlePatchedCommand(player, command, args, ResolveChatManager(__instance));
+        }
+
+        private static ChatManager ResolveChatManager(object gameMode)
+        {
+            Type type = gameMode != null ? gameMode.GetType() : null;
+            while (type != null)
+            {
+                FieldInfo field = AccessTools.Field(type, "ChatManager");
+                if (field != null)
+                {
+                    ChatManager manager = field.GetValue(gameMode) as ChatManager;
+                    if (manager != null)
+                    {
+                        return manager;
+                    }
+                }
+
+                type = type.BaseType;
+            }
+
+            return MonoBehaviourSingleton<ChatManager>.Instance;
+        }
+    }
+
     [HarmonyPatch(typeof(Player), "Client_RequestTeamRpc")]
     public static class PlayerRequestTeamDuringReplayPatch
     {

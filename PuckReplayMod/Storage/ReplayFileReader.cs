@@ -122,7 +122,7 @@ namespace PuckReplayMod
                 IsFavorite = cachedSummary != null && cachedSummary.IsFavorite,
                 IsImported = cachedSummary != null && cachedSummary.IsImported,
                 ImportedUtcTicks = cachedSummary != null ? cachedSummary.ImportedUtcTicks : 0L,
-                RecordingSource = ResolveRecordingSource(cachedSummary, file.Name),
+                RecordingSource = ResolveRecordingSource(cachedSummary, file.Name, header.RecordedBy),
                 CompressionProfile = storageProfile.CompressionProfile,
                 ChunkCount = storageProfile.ChunkCount,
                 CompressedChunkCount = storageProfile.CompressedChunkCount,
@@ -177,7 +177,7 @@ namespace PuckReplayMod
                 IsFavorite = summary.IsFavorite,
                 IsImported = summary.IsImported,
                 ImportedUtcTicks = summary.ImportedUtcTicks,
-                RecordingSource = ResolveRecordingSource(summary, summary.FileName),
+                RecordingSource = ResolveRecordingSource(summary, summary.FileName, summary.RecordedBy),
                 CompressionProfile = summary.CompressionProfile,
                 ChunkCount = summary.ChunkCount,
                 CompressedChunkCount = summary.CompressedChunkCount,
@@ -360,21 +360,43 @@ namespace PuckReplayMod
             return Path.Combine(summaryDirectory, Path.GetFileName(replayFilePath) + ReplayModConstants.ReplaySummaryFileSuffix);
         }
 
-        private static string ResolveRecordingSource(ReplayFileSummary summary, string fileName)
+        private static string ResolveRecordingSource(ReplayFileSummary summary, string fileName, string recordedBy = null)
         {
-            return ResolveRecordingSource(summary != null ? summary.RecordingSource : null, fileName);
+            string source = summary != null ? summary.RecordingSource : null;
+            if (string.IsNullOrEmpty(recordedBy) && summary != null)
+            {
+                recordedBy = summary.RecordedBy;
+            }
+
+            return ResolveRecordingSource(source, fileName, recordedBy);
         }
 
-        private static string ResolveRecordingSource(string source, string fileName)
+        private static string ResolveRecordingSource(string source, string fileName, string recordedBy = null)
         {
             if (string.Equals(source, ReplayModConstants.RecordingSourceInstantReplay, StringComparison.OrdinalIgnoreCase))
             {
                 return ReplayModConstants.RecordingSourceInstantReplay;
             }
 
+            if (string.Equals(source, ReplayModConstants.RecordingSourceServerReplay, StringComparison.OrdinalIgnoreCase))
+            {
+                return ReplayModConstants.RecordingSourceServerReplay;
+            }
+
             if (!string.IsNullOrEmpty(fileName) && fileName.StartsWith("instant_replay_", StringComparison.OrdinalIgnoreCase))
             {
                 return ReplayModConstants.RecordingSourceInstantReplay;
+            }
+
+            if (!string.IsNullOrEmpty(fileName) && fileName.StartsWith("server_replay_", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReplayModConstants.RecordingSourceServerReplay;
+            }
+
+            if (!string.IsNullOrEmpty(recordedBy) &&
+                recordedBy.IndexOf("Dedicated Server", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ReplayModConstants.RecordingSourceServerReplay;
             }
 
             return ReplayModConstants.RecordingSourceRecording;
@@ -482,7 +504,7 @@ namespace PuckReplayMod
                 IsFavorite = cache.IsFavorite,
                 IsImported = cache.IsImported,
                 ImportedUtcTicks = cache.ImportedUtcTicks,
-                RecordingSource = ResolveRecordingSource(cache.RecordingSource, file.Name),
+                RecordingSource = ResolveRecordingSource(cache.RecordingSource, file.Name, cache.RecordedBy),
                 CompressionProfile = cache.CompressionProfile,
                 ChunkCount = cache.ChunkCount,
                 CompressedChunkCount = cache.CompressedChunkCount,

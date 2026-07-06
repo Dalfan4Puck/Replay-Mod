@@ -2215,7 +2215,7 @@ namespace PuckReplayMod
             if (this.recorder.IsInstantReplayBuffering)
             {
                 this.statusLabel.style.display = shouldShowRecording ? DisplayStyle.Flex : DisplayStyle.None;
-                this.statusLabel.text = "REPLAY MOD  CLIP BUFFER  " + FormatRecorderElapsedTime(this.recorder);
+                this.statusLabel.text = "REPLAY MOD  CLIP BUFFER  " + FormatElapsedTime(this.recorder.InstantReplayBufferedSeconds);
                 this.statusLabel.style.backgroundColor = new Color(0.10f, 0.32f, 0.26f, 0.9f);
                 return;
             }
@@ -2250,8 +2250,12 @@ namespace PuckReplayMod
                 return "0s";
             }
 
-            int tickRate = Math.Max(1, recorder.CurrentTickRate);
-            float totalSeconds = Mathf.Max(0f, recorder.CurrentTick / (float)tickRate);
+            return FormatElapsedTime(recorder.CurrentElapsedSeconds);
+        }
+
+        private static string FormatElapsedTime(float totalSeconds)
+        {
+            totalSeconds = Mathf.Max(0f, totalSeconds);
             if (totalSeconds < 60f)
             {
                 return totalSeconds.ToString("0.00") + "s";

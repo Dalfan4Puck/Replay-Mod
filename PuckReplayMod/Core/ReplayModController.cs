@@ -19,6 +19,11 @@ namespace PuckReplayMod
 
         public ReplayModUiService Ui { get; private set; }
 
+        public ReplayRuntimeMode RuntimeMode { get; private set; }
+
+        public ReplayServerRuntime ServerRuntime { get; private set; }
+
+        private bool clientEventsRegistered;
         private bool recorderUpdateErrorLogged;
         private bool uiUpdateErrorLogged;
         private bool wasRecording;
@@ -61,10 +66,25 @@ namespace PuckReplayMod
             }
 
             Instance = this;
-            this.Settings = ReplayModSettings.Load();
+            this.RuntimeMode = ReplayRuntimeEnvironment.DetectMode();
+            ReplayModLog.Info("Runtime detected: " + ReplayRuntimeEnvironment.Describe());
+
             this.Storage = new ReplayStorageService();
-            this.Storage.Initialize();
+            this.Storage.Initialize(this.RuntimeMode);
             this.Reader = new ReplayFileReader();
+
+            if (this.RuntimeMode == ReplayRuntimeMode.DedicatedServer)
+            {
+                this.InitializeServerRuntime();
+                return;
+            }
+
+            this.InitializeClientRuntime();
+        }
+
+        private void InitializeClientRuntime()
+        {
+            this.Settings = ReplayModSettings.Load();
             this.Recorder = new ClientReplayRecorder(this.Settings, this.Storage);
             this.Recorder.Initialize();
             this.Playback = new ReplayPlaybackService(this.Settings, this.Reader, this.Recorder);
@@ -72,10 +92,30 @@ namespace PuckReplayMod
             this.Ui.Initialize();
             EventManager.AddEventListener("Event_OnClientStarted", this.Event_OnClientStarted);
             EventManager.AddEventListener("Event_OnClientStopped", this.Event_OnClientStopped);
+            this.clientEventsRegistered = true;
+            ReplayModLog.Info("Client runtime initialized.");
+        }
+
+        private void InitializeServerRuntime()
+        {
+            this.ServerRuntime = new ReplayServerRuntime(this.Storage);
+            this.ServerRuntime.Initialize();
         }
 
         private void Update()
         {
+            if (this.ServerRuntime != null)
+            {
+                try
+                {
+                    this.ServerRuntime.Tick(Time.unscaledDeltaTime);
+                }
+                catch (Exception exception)
+                {
+                    ReplayModLog.Error("Server runtime update failed: " + exception);
+                }
+            }
+
             if (this.Recorder != null)
             {
                 try
@@ -182,8 +222,18 @@ namespace PuckReplayMod
 
         private void OnDestroy()
         {
-            EventManager.RemoveEventListener("Event_OnClientStarted", this.Event_OnClientStarted);
-            EventManager.RemoveEventListener("Event_OnClientStopped", this.Event_OnClientStopped);
+            if (this.clientEventsRegistered)
+            {
+                EventManager.RemoveEventListener("Event_OnClientStarted", this.Event_OnClientStarted);
+                EventManager.RemoveEventListener("Event_OnClientStopped", this.Event_OnClientStopped);
+                this.clientEventsRegistered = false;
+            }
+
+            if (this.ServerRuntime != null)
+            {
+                this.ServerRuntime.Dispose();
+                this.ServerRuntime = null;
+            }
 
             if (this.Ui != null)
             {

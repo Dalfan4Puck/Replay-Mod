@@ -494,6 +494,10 @@ namespace PuckReplayMod
             AppendSearchValue(builder, GetCompatibilityBadge(replay).Text);
             AppendSearchValue(builder, replay.CompressionProfile);
             AppendSearchValue(builder, IsInstantReplay(replay) ? "instant replay clip" : "recording full recording");
+            if (IsServerReplay(replay))
+            {
+                AppendSearchValue(builder, "server replay dedicated server");
+            }
             AppendSearchValue(builder, FormatDuration(replay.DurationSeconds));
             AppendSearchValue(builder, ReplayUiTools.FormatBytes(replay.SizeBytes));
             AppendSearchValue(builder, replay.SizeBytes.ToString());
@@ -708,6 +712,11 @@ namespace PuckReplayMod
                 titleRow.Add(CreateSourceBadge("CLIP", "Saved as a clip from the Instant Replay buffer.", new Color(0.78f, 0.66f, 0.98f, 1f)));
             }
 
+            if (IsServerReplay(replay))
+            {
+                titleRow.Add(CreateSourceBadge("SERVER", "Recorded by a dedicated Puck server.", new Color(0.52f, 0.86f, 0.70f, 1f)));
+            }
+
             CompressionBadge compressionBadge = GetCompressionBadge(replay);
             if (!string.IsNullOrEmpty(compressionBadge.Text))
             {
@@ -870,6 +879,12 @@ namespace PuckReplayMod
         {
             return replay != null &&
                 string.Equals(replay.RecordingSource, ReplayModConstants.RecordingSourceInstantReplay, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsServerReplay(ReplayFileSummary replay)
+        {
+            return replay != null &&
+                string.Equals(replay.RecordingSource, ReplayModConstants.RecordingSourceServerReplay, StringComparison.OrdinalIgnoreCase);
         }
 
         private static CompatibilityBadge GetCompatibilityBadge(ReplayFileSummary replay)
