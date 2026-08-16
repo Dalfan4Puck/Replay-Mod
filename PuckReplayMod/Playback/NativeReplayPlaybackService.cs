@@ -192,7 +192,7 @@ namespace PuckReplayMod
             this.IsPlaying = this.replayPlayer.IsReplaying;
             if (this.IsPlaying)
             {
-                ReplayPlaybackRuntime.Attach(this.replayPlayer, this.nativeAdapter, this.currentTickRate);
+                ReplayPlaybackRuntime.Attach(this.replayPlayer, this.nativeAdapter, this.currentTickRate, this.IsSlowPlaybackInterpolationEnabled());
                 this.gameStatePlayback.Start(session);
                 this.gameStatePlayback.ApplyThrough(this.CurrentTick);
                 ReplayGameStatePlaybackService.EnsureReplayObjectsOnMinimap();
@@ -219,7 +219,6 @@ namespace PuckReplayMod
             this.EnsureLazyEventsLoadedAhead();
             this.EnforcePausedReplayObjectSnapshots();
             this.gameStatePlayback.ApplyThrough(this.CurrentTick);
-            this.ApplySlowMotionInterpolation();
             this.toasterReskinCompatibility.Tick();
         }
 
@@ -241,6 +240,11 @@ namespace PuckReplayMod
         public void SetPlaybackSpeed(float speed)
         {
             ReplayPlaybackRuntime.SetPlaybackSpeed(speed);
+        }
+
+        private bool IsSlowPlaybackInterpolationEnabled()
+        {
+            return this.settings == null || this.settings.EnableSlowMotionInterpolation;
         }
 
         public void SetCameraMode(ReplayPlaybackCameraMode mode)
@@ -414,7 +418,7 @@ namespace PuckReplayMod
                 return false;
             }
 
-            ReplayPlaybackRuntime.Attach(this.replayPlayer, this.nativeAdapter, this.currentTickRate);
+            ReplayPlaybackRuntime.Attach(this.replayPlayer, this.nativeAdapter, this.currentTickRate, this.IsSlowPlaybackInterpolationEnabled());
             ReplayPlaybackRuntime.SetPlaybackSpeed(speed);
             ReplayPlaybackRuntime.SetPaused(wasPaused);
             ReplayPlaybackRuntime.RunImmediateThrough(this.replayPlayer, targetTick);
@@ -462,7 +466,7 @@ namespace PuckReplayMod
                 return false;
             }
 
-            ReplayPlaybackRuntime.Attach(this.replayPlayer, this.nativeAdapter, this.currentTickRate);
+            ReplayPlaybackRuntime.Attach(this.replayPlayer, this.nativeAdapter, this.currentTickRate, this.IsSlowPlaybackInterpolationEnabled());
             ReplayPlaybackRuntime.SetPlaybackSpeed(speed);
             ReplayPlaybackRuntime.SetPaused(wasPaused);
             ReplayPlaybackRuntime.RunImmediateThrough(this.replayPlayer, targetTick, Math.Max(1, targetTick - keyframe.Tick + 2));

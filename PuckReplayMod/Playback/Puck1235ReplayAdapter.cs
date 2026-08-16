@@ -11,6 +11,7 @@ namespace PuckReplayMod
         private static readonly FieldInfo TickField = AccessTools.Field(typeof(ReplayPlayer), "tick");
         private static readonly FieldInfo RecordingField = AccessTools.Field(typeof(ReplayPlayer), "recording");
         private static readonly FieldInfo EventIndexField = AccessTools.Field(typeof(ReplayPlayer), "eventIndex");
+        private static readonly FieldInfo BindingsField = AccessTools.Field(typeof(ReplayPlayer), "bindings");
         private static readonly FieldInfo PuckMapField = AccessTools.Field(typeof(ReplayPlayer), "pucksByRecordedNetworkObjectId");
         private static readonly MethodInfo ApplyEventsMethod = AccessTools.Method(typeof(ReplayPlayer), "Server_ApplyEvents");
         private static readonly MethodInfo ApplyStateSamplesMethod = AccessTools.Method(typeof(ReplayPlayer), "Server_ApplyStateSamples");
@@ -29,6 +30,7 @@ namespace PuckReplayMod
                 return TickField != null &&
                     RecordingField != null &&
                     EventIndexField != null &&
+                    BindingsField != null &&
                     PuckMapField != null &&
                     ApplyEventsMethod != null &&
                     ApplyStateSamplesMethod != null &&
@@ -49,6 +51,7 @@ namespace PuckReplayMod
                 AddMissing(missing, TickField, "ReplayPlayer.tick");
                 AddMissing(missing, RecordingField, "ReplayPlayer.recording");
                 AddMissing(missing, EventIndexField, "ReplayPlayer.eventIndex");
+                AddMissing(missing, BindingsField, "ReplayPlayer.bindings");
                 AddMissing(missing, PuckMapField, "ReplayPlayer.pucksByRecordedNetworkObjectId");
                 AddMissing(missing, ApplyEventsMethod, "ReplayPlayer.Server_ApplyEvents");
                 AddMissing(missing, ApplyStateSamplesMethod, "ReplayPlayer.Server_ApplyStateSamples");
@@ -169,6 +172,49 @@ namespace PuckReplayMod
                 ReplayModLog.Warning("B1235 replay tick failed: " + exception.Message);
                 return false;
             }
+        }
+
+        public bool DriveInterpolatedPoses(ReplayPlayer player, int currentTick, float fraction)
+        {
+            if (!IsCompatible || player == null || !player.IsReplaying || BindingsField == null)
+            {
+                return false;
+            }
+
+            ReplayBindings bindings = BindingsField.GetValue(player) as ReplayBindings;
+            if (bindings == null)
+            {
+                return false;
+            }
+
+            int fromTick = Mathf.Clamp(currentTick, 0, this.LastTick);
+            int toTick = Math.Min(fromTick + 1, this.LastTick);
+            float interpolation = toTick > fromTick ? Mathf.Clamp01(fraction) : 0f;
+            List<ReplayPoseBinding> poseBindings = bindings.PoseBindings;
+            for (int i = 0; i < poseBindings.Count; i++)
+            {
+                ReplayPoseBinding binding = poseBindings[i];
+                if (binding.SynchronizedObject == null || binding.Track == null)
+                {
+                    continue;
+                }
+
+                ReplayPoseSample fromPose;
+                if (!binding.Track.TryGetAtOrBefore(fromTick, out fromPose))
+                {
+                    continue;
+                }
+
+                ReplayPoseSample toPose;
+                if (!binding.Track.TryGetAtOrBefore(toTick, out toPose))
+                {
+                    toPose = fromPose;
+                }
+
+                binding.SynchronizedObject.SetDrivenPose(InterpolatePose(fromPose, toPose, interpolation));
+            }
+
+            return true;
         }
 
         public Puck GetReplayPuck(ReplayPlayer player, ulong recordedNetworkObjectId)
@@ -404,6 +450,17 @@ namespace PuckReplayMod
                 Rotation = rotation,
                 LinearVelocity = linearVelocity,
                 AngularVelocity = angularVelocity
+            };
+        }
+
+        private static SynchronizedObjectPose InterpolatePose(ReplayPoseSample from, ReplayPoseSample to, float fraction)
+        {
+            return new SynchronizedObjectPose
+            {
+                Position = Vector3.Lerp(from.Position, to.Position, fraction),
+                Rotation = Quaternion.Slerp(from.Rotation, to.Rotation, fraction),
+                LinearVelocity = Vector3.Lerp(from.LinearVelocity, to.LinearVelocity, fraction),
+                AngularVelocity = Vector3.Lerp(from.AngularVelocity, to.AngularVelocity, fraction)
             };
         }
 

@@ -478,6 +478,98 @@ namespace PuckReplayMod
         }
     }
 
+    [HarmonyPatch(typeof(Movement), nameof(Movement.Speed), MethodType.Getter)]
+    public static class ReplayMovementSpeedPatch
+    {
+        private static float nextDiagnosticRealtime;
+
+        [HarmonyPrefix]
+        public static bool Prefix(Movement __instance, ref float __result)
+        {
+            if (__instance == null || !ReplayInputBlocker.IsReplayPlayerBodyDuringPlayback(__instance.PlayerBody))
+            {
+                return true;
+            }
+
+            SynchronizedObject synchronizedObject = __instance.SynchronizedObject;
+            if (synchronizedObject == null)
+            {
+                return true;
+            }
+
+            Vector3 velocity = synchronizedObject.GetPose().LinearVelocity;
+            __result = new Vector3(velocity.x, 0f, velocity.z).magnitude;
+            LogAudioVelocityDiagnostic(__instance, __result);
+            return false;
+        }
+
+        private static void LogAudioVelocityDiagnostic(Movement movement, float poseSpeed)
+        {
+            ReplayModController controller = ReplayModController.Instance;
+            if (controller == null || controller.Settings == null || !controller.Settings.EnableDebugProfiling)
+            {
+                return;
+            }
+
+            float realtime = Time.realtimeSinceStartup;
+            if (realtime < nextDiagnosticRealtime)
+            {
+                return;
+            }
+
+            nextDiagnosticRealtime = realtime + 1f;
+            Vector3 rigidbodyVelocity = movement.Rigidbody != null ? movement.Rigidbody.linearVelocity : Vector3.zero;
+            float rigidbodySpeed = new Vector3(rigidbodyVelocity.x, 0f, rigidbodyVelocity.z).magnitude;
+            PlayerBody body = movement.PlayerBody;
+            ulong ownerClientId = body != null && body.Player != null ? body.Player.OwnerClientId : 0UL;
+            ReplayModLog.Info(
+                "[Replay Audio] owner=" + ownerClientId +
+                ", poseSpeed=" + poseSpeed.ToString("0.000") +
+                ", rigidbodySpeed=" + rigidbodySpeed.ToString("0.000") +
+                ", grounded=" + (body != null && body.IsGrounded) +
+                ", tractionLost=" + (body != null && body.Skate != null && body.Skate.IsTractionLost) + ".");
+        }
+    }
+
+    [HarmonyPatch(typeof(Skate), "FixedUpdate")]
+    public static class ReplaySkateFixedUpdatePatch
+    {
+        private static readonly FieldInfo TractionField = AccessTools.Field(typeof(Skate), "traction");
+
+        [HarmonyPrefix]
+        public static bool Prefix(Skate __instance)
+        {
+            if (__instance == null ||
+                __instance.SynchronizedObject == null ||
+                __instance.MovementDirection == null ||
+                !ReplayInputBlocker.IsPlaybackActive())
+            {
+                return true;
+            }
+
+            PlayerBody playerBody = __instance.GetComponent<PlayerBody>();
+            if (!ReplayInputBlocker.IsReplayPlayerBodyDuringPlayback(playerBody))
+            {
+                return true;
+            }
+
+            float traction = 0.15f;
+            if (TractionField != null)
+            {
+                object value = TractionField.GetValue(__instance);
+                if (value is float)
+                {
+                    traction = (float)value;
+                }
+            }
+
+            Vector3 localVelocity = __instance.MovementDirection.InverseTransformVector(__instance.SynchronizedObject.GetPose().LinearVelocity);
+            float lateralVelocity = -localVelocity.x;
+            __instance.IsTractionLost = lateralVelocity > traction * Time.fixedDeltaTime;
+            return false;
+        }
+    }
+
     [HarmonyPatch(typeof(PlayerBody), "FixedUpdate")]
     public static class PlayerBodyFixedUpdateDuringPausedReplayPatch
     {
@@ -743,6 +835,19 @@ namespace PuckReplayMod
                 player.IsReplay.Value;
         }
 
+        public static bool IsReplayPlayerBodyDuringPlayback(PlayerBody playerBody)
+        {
+            if (!IsPlaybackActive() || playerBody == null)
+            {
+                return false;
+            }
+
+            Player player = playerBody.Player;
+            return player != null &&
+                player.IsReplay != null &&
+                player.IsReplay.Value;
+        }
+
         public static bool IsReplayPlayerInputDuringPlayback(PlayerInput playerInput)
         {
             if (!IsPlaybackActive() || playerInput == null)
@@ -758,15 +863,7 @@ namespace PuckReplayMod
 
         public static bool IsPausedReplayPlayerBodyDuringPlayback(PlayerBody playerBody)
         {
-            if (!IsPlaybackActive() || !ReplayPlaybackRuntime.IsPaused || playerBody == null)
-            {
-                return false;
-            }
-
-            Player player = playerBody.Player;
-            return player != null &&
-                player.IsReplay != null &&
-                player.IsReplay.Value;
+            return ReplayPlaybackRuntime.IsPaused && IsReplayPlayerBodyDuringPlayback(playerBody);
         }
 
         public static bool IsPausedReplayPuckDuringPlayback(Puck puck)

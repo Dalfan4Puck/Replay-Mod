@@ -10,6 +10,7 @@ namespace PuckReplayMod
         private static Puck1235ReplayAdapter adapter;
         private static float tickAccumulator;
         private static int tickRate = 30;
+        private static bool interpolateSlowPlayback = true;
 
         public static ReplayPlayer ControlledPlayer { get; private set; }
 
@@ -19,15 +20,23 @@ namespace PuckReplayMod
 
         public static int LastAppliedTick { get; private set; }
 
-        public static void Attach(ReplayPlayer replayPlayer, Puck1235ReplayAdapter replayAdapter, int recordingTickRate)
+        public static void Attach(ReplayPlayer replayPlayer, Puck1235ReplayAdapter replayAdapter, int recordingTickRate, bool enableSlowPlaybackInterpolation)
         {
             ControlledPlayer = replayPlayer;
             adapter = replayAdapter;
             tickRate = Math.Max(1, recordingTickRate);
+            interpolateSlowPlayback = enableSlowPlaybackInterpolation;
             IsPaused = false;
             PlaybackSpeed = 1f;
             LastAppliedTick = replayAdapter != null ? replayAdapter.GetTick(replayPlayer) : 0;
             tickAccumulator = 0f;
+
+            PhysicsManager physicsManager = MonoBehaviourSingleton<PhysicsManager>.Instance;
+            int physicsTickRate = physicsManager != null ? physicsManager.TickRate : 0;
+            ReplayModLog.Info(
+                "Replay pose cadence bridge active: recording=" + tickRate +
+                " Hz, physics=" + (physicsTickRate > 0 ? physicsTickRate.ToString() : "unknown") +
+                " Hz, slowInterpolation=" + interpolateSlowPlayback + ".");
         }
 
         public static void Detach(ReplayPlayer replayPlayer)
@@ -44,6 +53,7 @@ namespace PuckReplayMod
             LastAppliedTick = 0;
             tickAccumulator = 0f;
             tickRate = 30;
+            interpolateSlowPlayback = true;
         }
 
         public static void SetPaused(bool paused)
@@ -88,6 +98,7 @@ namespace PuckReplayMod
             int ticksToRun = Mathf.Min(Mathf.FloorToInt(tickAccumulator), MaxTicksPerFrame);
             if (ticksToRun <= 0)
             {
+                DriveCurrentPhysicsPose(replayPlayer);
                 return true;
             }
 
@@ -112,6 +123,11 @@ namespace PuckReplayMod
                     PauseAtEnd(replayPlayer, maxTick);
                     break;
                 }
+            }
+
+            if (!IsPaused)
+            {
+                DriveCurrentPhysicsPose(replayPlayer);
             }
 
             return true;
@@ -196,6 +212,21 @@ namespace PuckReplayMod
 
             IsPaused = true;
             tickAccumulator = 0f;
+        }
+
+        private static void DriveCurrentPhysicsPose(ReplayPlayer replayPlayer)
+        {
+            if (adapter == null || replayPlayer == null)
+            {
+                return;
+            }
+
+            if (PlaybackSpeed < 0.999f && !interpolateSlowPlayback)
+            {
+                return;
+            }
+
+            adapter.DriveInterpolatedPoses(replayPlayer, LastAppliedTick, tickAccumulator);
         }
     }
 }
