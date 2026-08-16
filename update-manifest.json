@@ -1,9 +1,14 @@
 {
-  "latestVersion": "1.0.0",
-  "minimumRecommendedVersion": "1.0.0",
+  "latestVersion": "1.0.1",
+  "minimumRecommendedVersion": "1.0.1",
   "downloadUrl": "https://steamcommunity.com/sharedfiles/filedetails/?id=3726818657",
-  "notes": "- Established Replay Mod 1.0.0 as the recommended public baseline for Puck 897.\n- Added dedicated-server recording support from the same DLL, with server-local config and replay storage.\n- Added server replay chat commands: /replay help, /replay status, /replay vote, /vr, /replay start, /replay stop, /sr, and /replay discard.\n- Added server automatic recording options for game start, game end, interrupted game restarts, minimum players, minimum interrupted replay length, storage limits, and chat announcements.\n- Added SERVER replay library badges and client-side playback support for copied server replay files.\n- Preserved the optimized v6 replay format with Deflate compression, checksums, delta encoding, keyframes, fast seeking, lazy loading, and recovery support.",
+  "notes": "- Updated Replay Mod for Puck B1235; B897 mod builds are not compatible with the current game.\n- Rebuilt native playback around B1235 ReplayRecording tracks and synchronized-object pose driving while preserving Replay Mod timing, seeking, interpolation, POV, and capture controls.\n- Added lossless linear/angular velocity capture and player fallen-state capture in DTO v5 / container v7.\n- Preserved read and playback support for existing Replay Mod container v5/v6 files without rewriting them.\n- Updated player, stick, puck, scoreboard, username, and minimap lifecycle cleanup for B1235.\n- Added normal bot recording and POV support while excluding bots from minimum-human recording thresholds.\n- Kept client and dedicated-server functionality in the same DLL.",
   "releases": [
+    {
+      "version": "1.0.1",
+      "date": "2026-08-16",
+      "notes": "- Updated Replay Mod for Puck B1235; B897 mod builds are not compatible with the current game.\n- Rebuilt native playback around B1235 ReplayRecording tracks and synchronized-object pose driving while preserving Replay Mod timing, seeking, interpolation, POV, and capture controls.\n- Added lossless linear/angular velocity capture and player fallen-state capture in DTO v5 / container v7.\n- Preserved read and playback support for existing Replay Mod container v5/v6 files without rewriting them.\n- Updated player, stick, puck, scoreboard, username, and minimap lifecycle cleanup for B1235.\n- Added normal bot recording and POV support while excluding bots from minimum-human recording thresholds.\n- Kept client and dedicated-server functionality in the same DLL."
+    },
     {
       "version": "1.0.0",
       "date": "2026-07-06",

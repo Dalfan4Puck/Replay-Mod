@@ -456,13 +456,7 @@ namespace PuckReplayMod
                     currentBodies.Add(player.OwnerClientId);
                     if (!this.knownBodies.Contains(player.OwnerClientId))
                     {
-                        this.RecordEvent("PlayerBodySpawned", new BodyLifecyclePayload
-                        {
-                            OwnerClientId = player.OwnerClientId,
-                            Position = Vector3Dto.From(player.PlayerBody.transform.position),
-                            Rotation = QuaternionDto.From(player.PlayerBody.transform.rotation),
-                            Player = this.BuildPlayerSnapshot(player)
-                        });
+                        this.RecordEvent("PlayerBodySpawned", this.BuildBodyLifecycle(player.PlayerBody));
                     }
                 }
 
@@ -471,12 +465,7 @@ namespace PuckReplayMod
                     currentSticks.Add(player.OwnerClientId);
                     if (!this.knownSticks.Contains(player.OwnerClientId))
                     {
-                        this.RecordEvent("StickSpawned", new StickSnapshotPayload
-                        {
-                            OwnerClientId = player.OwnerClientId,
-                            Position = Vector3Dto.From(player.Stick.transform.position),
-                            Rotation = QuaternionDto.From(player.Stick.transform.rotation)
-                        });
+                        this.RecordEvent("StickSpawned", BuildStickSnapshot(player.Stick));
                     }
                 }
             }
@@ -491,12 +480,7 @@ namespace PuckReplayMod
                 currentPucks.Add(puck.NetworkObjectId);
                 if (!this.knownPucks.Contains(puck.NetworkObjectId))
                 {
-                    this.RecordEvent("PuckSpawned", new PuckLifecyclePayload
-                    {
-                        NetworkObjectId = puck.NetworkObjectId,
-                        Position = Vector3Dto.From(puck.transform.position),
-                        Rotation = QuaternionDto.From(puck.transform.rotation)
-                    });
+                    this.RecordEvent("PuckSpawned", BuildPuckLifecycle(puck));
                 }
             }
 
@@ -567,29 +551,12 @@ namespace PuckReplayMod
                 if (player.PlayerBody)
                 {
                     PlayerBody body = player.PlayerBody;
-                    frame.PlayerBodies.Add(new PlayerBodyTransformPayload
-                    {
-                        OwnerClientId = player.OwnerClientId,
-                        Position = Vector3Dto.From(body.transform.position),
-                        Rotation = QuaternionDto.From(body.transform.rotation),
-                        Stamina = body.Stamina.Value,
-                        Speed = body.Speed.Value,
-                        IsSprinting = body.IsSprinting.Value,
-                        IsSliding = body.IsSliding.Value,
-                        IsStopping = body.IsStopping.Value,
-                        IsExtendedLeft = body.IsExtendedLeft.Value,
-                        IsExtendedRight = body.IsExtendedRight.Value
-                    });
+                    frame.PlayerBodies.Add(BuildBodyTransform(body));
                 }
 
                 if (player.Stick)
                 {
-                    frame.Sticks.Add(new StickTransformPayload
-                    {
-                        OwnerClientId = player.OwnerClientId,
-                        Position = Vector3Dto.From(player.Stick.transform.position),
-                        Rotation = QuaternionDto.From(player.Stick.transform.rotation)
-                    });
+                    frame.Sticks.Add(BuildStickTransform(player.Stick));
                 }
 
                 if (player.PlayerInput)
@@ -605,12 +572,7 @@ namespace PuckReplayMod
                     continue;
                 }
 
-                frame.Pucks.Add(new PuckTransformPayload
-                {
-                    NetworkObjectId = puck.NetworkObjectId,
-                    Position = Vector3Dto.From(puck.transform.position),
-                    Rotation = QuaternionDto.From(puck.transform.rotation)
-                });
+                frame.Pucks.Add(BuildPuckTransform(puck));
             }
 
             if (frame.PlayerBodies.Count > 0 || frame.Sticks.Count > 0 || frame.Pucks.Count > 0 || frame.PlayerInputs.Count > 0)
@@ -639,23 +601,12 @@ namespace PuckReplayMod
 
                 if (player.PlayerBody)
                 {
-                    snapshot.PlayerBodies.Add(new BodyLifecyclePayload
-                    {
-                        OwnerClientId = player.OwnerClientId,
-                        Position = Vector3Dto.From(player.PlayerBody.transform.position),
-                        Rotation = QuaternionDto.From(player.PlayerBody.transform.rotation),
-                        Player = this.BuildPlayerSnapshot(player)
-                    });
+                    snapshot.PlayerBodies.Add(this.BuildBodyLifecycle(player.PlayerBody));
                 }
 
                 if (player.Stick)
                 {
-                    snapshot.Sticks.Add(new StickSnapshotPayload
-                    {
-                        OwnerClientId = player.OwnerClientId,
-                        Position = Vector3Dto.From(player.Stick.transform.position),
-                        Rotation = QuaternionDto.From(player.Stick.transform.rotation)
-                    });
+                    snapshot.Sticks.Add(BuildStickSnapshot(player.Stick));
                 }
 
                 if (player.PlayerInput)
@@ -671,15 +622,111 @@ namespace PuckReplayMod
                     continue;
                 }
 
-                snapshot.Pucks.Add(new PuckSnapshotPayload
-                {
-                    NetworkObjectId = puck.NetworkObjectId,
-                    Position = Vector3Dto.From(puck.transform.position),
-                    Rotation = QuaternionDto.From(puck.transform.rotation)
-                });
+                snapshot.Pucks.Add(BuildPuckSnapshot(puck));
             }
 
             return snapshot;
+        }
+
+        private BodyLifecyclePayload BuildBodyLifecycle(PlayerBody playerBody)
+        {
+            ReplayCapturedPose pose = ReplayPoseCapture.Capture(playerBody.SynchronizedObject, playerBody.transform, playerBody.Rigidbody);
+            return new BodyLifecyclePayload
+            {
+                OwnerClientId = playerBody.OwnerClientId,
+                Position = Vector3Dto.From(pose.Position),
+                Rotation = QuaternionDto.From(pose.Rotation),
+                LinearVelocity = Vector3Dto.From(pose.LinearVelocity),
+                AngularVelocity = Vector3Dto.From(pose.AngularVelocity),
+                HasFallen = playerBody.HasFallen.Value,
+                Player = this.BuildPlayerSnapshot(playerBody.Player)
+            };
+        }
+
+        private static PlayerBodyTransformPayload BuildBodyTransform(PlayerBody playerBody)
+        {
+            ReplayCapturedPose pose = ReplayPoseCapture.Capture(playerBody.SynchronizedObject, playerBody.transform, playerBody.Rigidbody);
+            return new PlayerBodyTransformPayload
+            {
+                OwnerClientId = playerBody.OwnerClientId,
+                Position = Vector3Dto.From(pose.Position),
+                Rotation = QuaternionDto.From(pose.Rotation),
+                LinearVelocity = Vector3Dto.From(pose.LinearVelocity),
+                AngularVelocity = Vector3Dto.From(pose.AngularVelocity),
+                Stamina = playerBody.Stamina.Value,
+                Speed = playerBody.Speed.Value,
+                IsSprinting = playerBody.IsSprinting.Value,
+                IsSliding = playerBody.IsSliding.Value,
+                IsStopping = playerBody.IsStopping.Value,
+                IsExtendedLeft = playerBody.IsExtendedLeft.Value,
+                IsExtendedRight = playerBody.IsExtendedRight.Value,
+                HasFallen = playerBody.HasFallen.Value
+            };
+        }
+
+        private static StickTransformPayload BuildStickTransform(Stick stick)
+        {
+            ReplayCapturedPose pose = ReplayPoseCapture.Capture(stick.SynchronizedObject, stick.transform, stick.Rigidbody);
+            return new StickTransformPayload
+            {
+                OwnerClientId = stick.OwnerClientId,
+                Position = Vector3Dto.From(pose.Position),
+                Rotation = QuaternionDto.From(pose.Rotation),
+                LinearVelocity = Vector3Dto.From(pose.LinearVelocity),
+                AngularVelocity = Vector3Dto.From(pose.AngularVelocity)
+            };
+        }
+
+        private static StickSnapshotPayload BuildStickSnapshot(Stick stick)
+        {
+            ReplayCapturedPose pose = ReplayPoseCapture.Capture(stick.SynchronizedObject, stick.transform, stick.Rigidbody);
+            return new StickSnapshotPayload
+            {
+                OwnerClientId = stick.OwnerClientId,
+                Position = Vector3Dto.From(pose.Position),
+                Rotation = QuaternionDto.From(pose.Rotation),
+                LinearVelocity = Vector3Dto.From(pose.LinearVelocity),
+                AngularVelocity = Vector3Dto.From(pose.AngularVelocity)
+            };
+        }
+
+        private static PuckTransformPayload BuildPuckTransform(Puck puck)
+        {
+            ReplayCapturedPose pose = ReplayPoseCapture.Capture(puck.SynchronizedObject, puck.transform, puck.Rigidbody);
+            return new PuckTransformPayload
+            {
+                NetworkObjectId = puck.NetworkObjectId,
+                Position = Vector3Dto.From(pose.Position),
+                Rotation = QuaternionDto.From(pose.Rotation),
+                LinearVelocity = Vector3Dto.From(pose.LinearVelocity),
+                AngularVelocity = Vector3Dto.From(pose.AngularVelocity)
+            };
+        }
+
+        private static PuckLifecyclePayload BuildPuckLifecycle(Puck puck)
+        {
+            ReplayCapturedPose pose = ReplayPoseCapture.Capture(puck.SynchronizedObject, puck.transform, puck.Rigidbody);
+            return new PuckLifecyclePayload
+            {
+                NetworkObjectId = puck.NetworkObjectId,
+                Position = Vector3Dto.From(pose.Position),
+                Rotation = QuaternionDto.From(pose.Rotation),
+                LinearVelocity = Vector3Dto.From(pose.LinearVelocity),
+                AngularVelocity = Vector3Dto.From(pose.AngularVelocity)
+            };
+        }
+
+        private static PuckSnapshotPayload BuildPuckSnapshot(Puck puck)
+        {
+            ReplayCapturedPose pose = ReplayPoseCapture.Capture(puck.SynchronizedObject, puck.transform, puck.Rigidbody);
+            return new PuckSnapshotPayload
+            {
+                NetworkObjectId = puck.NetworkObjectId,
+                Position = Vector3Dto.From(pose.Position),
+                Rotation = QuaternionDto.From(pose.Rotation),
+                LinearVelocity = Vector3Dto.From(pose.LinearVelocity),
+                AngularVelocity = Vector3Dto.From(pose.AngularVelocity)
+            };
         }
 
         private PlayerSnapshotPayload BuildPlayerSnapshot(Player player)
@@ -918,7 +965,7 @@ namespace PuckReplayMod
             int count = 0;
             for (int i = 0; i < players.Count; i++)
             {
-                if (!this.ShouldSkipPlayer(players[i]))
+                if (!this.ShouldSkipPlayer(players[i]) && players[i].OwnerClientId < BotManager.BotClientIdBase)
                 {
                     count++;
                 }

@@ -12,6 +12,7 @@ namespace PuckReplayMod
     {
         private static readonly FieldInfo ScoreboardPlayerMapField = typeof(UIScoreboard).GetField("playerVisualElementMap", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo MinimapPlayerBodyMapField = typeof(UIMinimap).GetField("playerBodyVisualElementMap", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo MinimapStickMapField = typeof(UIMinimap).GetField("stickVisualElementMap", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo MinimapPuckMapField = typeof(UIMinimap).GetField("puckVisualElementMap", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly MethodInfo MinimapUpdateMethod = typeof(UIMinimap).GetMethod("Update", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo UsernamesPlayerBodyMapField = typeof(UIUsernames).GetField("playerBodyVisualElementMap", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -430,6 +431,7 @@ namespace PuckReplayMod
             }
 
             RemoveReplayMinimapPlayerBodies(uiManager.Minimap);
+            RemoveReplayMinimapSticks(uiManager.Minimap);
             RemoveReplayMinimapPucks(uiManager.Minimap);
         }
 
@@ -486,6 +488,11 @@ namespace PuckReplayMod
                         uiManager.Minimap.AddPlayerBody(player.PlayerBody);
                         uiManager.Minimap.StylePlayer(player.PlayerBody);
                     }
+
+                    if (player != null && player.Stick != null)
+                    {
+                        uiManager.Minimap.AddStick(player.Stick);
+                    }
                 }
             }
 
@@ -528,14 +535,14 @@ namespace PuckReplayMod
                 return;
             }
 
-            Dictionary<PlayerBody, VisualElement> playerBodyRows = MinimapPlayerBodyMapField.GetValue(minimap) as Dictionary<PlayerBody, VisualElement>;
+            Dictionary<PlayerBody, ValueTuple<VisualElement, VisualElement>> playerBodyRows = MinimapPlayerBodyMapField.GetValue(minimap) as Dictionary<PlayerBody, ValueTuple<VisualElement, VisualElement>>;
             if (playerBodyRows == null || playerBodyRows.Count == 0)
             {
                 return;
             }
 
             List<PlayerBody> bodiesToRemove = new List<PlayerBody>();
-            foreach (KeyValuePair<PlayerBody, VisualElement> entry in playerBodyRows)
+            foreach (KeyValuePair<PlayerBody, ValueTuple<VisualElement, VisualElement>> entry in playerBodyRows)
             {
                 if (IsReplayOrDestroyedPlayerBody(entry.Key))
                 {
@@ -545,13 +552,47 @@ namespace PuckReplayMod
 
             foreach (PlayerBody body in bodiesToRemove)
             {
+                ValueTuple<VisualElement, VisualElement> row;
+                if (playerBodyRows.TryGetValue(body, out row) && row.Item1 != null && row.Item1.parent != null)
+                {
+                    row.Item1.parent.Remove(row.Item1);
+                }
+
+                playerBodyRows.Remove(body);
+            }
+        }
+
+        private static void RemoveReplayMinimapSticks(UIMinimap minimap)
+        {
+            if (MinimapStickMapField == null)
+            {
+                return;
+            }
+
+            Dictionary<Stick, VisualElement> stickRows = MinimapStickMapField.GetValue(minimap) as Dictionary<Stick, VisualElement>;
+            if (stickRows == null || stickRows.Count == 0)
+            {
+                return;
+            }
+
+            List<Stick> sticksToRemove = new List<Stick>();
+            foreach (KeyValuePair<Stick, VisualElement> entry in stickRows)
+            {
+                if (entry.Key == null || entry.Key.Player == null || IsReplayOrDestroyedPlayer(entry.Key.Player))
+                {
+                    sticksToRemove.Add(entry.Key);
+                }
+            }
+
+            foreach (Stick stick in sticksToRemove)
+            {
                 VisualElement row;
-                if (playerBodyRows.TryGetValue(body, out row) && row != null && row.parent != null)
+                if (stickRows.TryGetValue(stick, out row) && row != null && row.parent != null)
                 {
                     row.parent.Remove(row);
                 }
 
-                playerBodyRows.Remove(body);
+                stickRows.Remove(stick);
             }
         }
 

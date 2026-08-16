@@ -13,6 +13,10 @@ namespace PuckReplayMod
             try
             {
                 ReplayModLog.Info("Enabling...");
+                if (!Puck1235ReplayAdapter.IsCompatible)
+                {
+                    ReplayModLog.Warning("Native replay playback is unavailable for this Puck build: " + Puck1235ReplayAdapter.CompatibilityError);
+                }
                 ReplayModController.Create();
                 Harmony.PatchAll();
                 ReplayModLog.Info("Enabled.");

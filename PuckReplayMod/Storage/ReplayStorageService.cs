@@ -554,14 +554,17 @@ namespace PuckReplayMod
                 ? new DateTime(candidate.CreatedUtcTicks, DateTimeKind.Utc)
                 : file.CreationTimeUtc;
             string finalPath = this.GetUniqueFilePath(this.ReplaysDirectory, "replay_" + startTime.ToString("yyyyMMdd_HHmmss") + "_recovered" + ReplayModConstants.ReplayFileExtension);
-            ReplayHeaderDto header = this.BuildRecoveredHeader(candidate, manifest, chunks);
+            int containerVersion = manifest != null && manifest.ContainerVersion > 0
+                ? manifest.ContainerVersion
+                : ReplayModConstants.ReplayBinaryFormatVersion;
+            ReplayHeaderDto header = this.BuildRecoveredHeader(candidate, manifest, chunks, containerVersion);
 
             Directory.CreateDirectory(this.ReplaysDirectory);
             using (FileStream source = File.Open(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             using (FileStream finalStream = File.Create(finalPath))
             using (BinaryWriter finalWriter = new BinaryWriter(finalStream))
             {
-                ReplayBinarySerializer.WritePrelude(finalWriter, ReplayModConstants.ReplayBinaryFormatVersion);
+                ReplayBinarySerializer.WritePrelude(finalWriter, containerVersion);
                 ReplayBinarySerializer.WriteHeaderTo(finalWriter, header);
 
                 byte[] buffer = new byte[128 * 1024];
@@ -1372,11 +1375,14 @@ namespace PuckReplayMod
             return true;
         }
 
-        private ReplayHeaderDto BuildRecoveredHeader(ReplayRecoveryCandidate candidate, ReplayRecoveryManifest manifest, List<ReplayRecoveryChunk> chunks)
+        private ReplayHeaderDto BuildRecoveredHeader(ReplayRecoveryCandidate candidate, ReplayRecoveryManifest manifest, List<ReplayRecoveryChunk> chunks, int containerVersion)
         {
             ReplayHeaderDto header = manifest != null && manifest.Header != null ? manifest.Header : new ReplayHeaderDto();
             header.Magic = ReplayModConstants.ReplayMagic;
-            header.FormatVersion = ReplayModConstants.ReplayDtoFormatVersion;
+            if (header.FormatVersion <= 0)
+            {
+                header.FormatVersion = containerVersion >= 7 ? ReplayModConstants.ReplayDtoFormatVersion : 4;
+            }
             header.ModVersion = string.IsNullOrEmpty(header.ModVersion) ? ReplayModConstants.ModVersion : header.ModVersion;
             header.GameVersion = string.IsNullOrEmpty(header.GameVersion) ? ReplayModConstants.TargetGameVersion : header.GameVersion;
             header.StartedUtcTicks = candidate.CreatedUtcTicks > 0L ? candidate.CreatedUtcTicks : DateTime.UtcNow.Ticks;
@@ -1402,7 +1408,6 @@ namespace PuckReplayMod
                             continue;
                         }
 
-                        int containerVersion = manifest != null && manifest.ContainerVersion > 0 ? manifest.ContainerVersion : ReplayModConstants.ReplayBinaryFormatVersion;
                         byte[] rawPayload;
                         try
                         {

@@ -47,10 +47,17 @@ namespace PuckReplayMod
         private const ushort BodyDeltaIsStopping = 1 << 6;
         private const ushort BodyDeltaIsExtendedLeft = 1 << 7;
         private const ushort BodyDeltaIsExtendedRight = 1 << 8;
-        private const ushort BodyDeltaFullMask = BodyDeltaPosition | BodyDeltaRotation | BodyDeltaStamina | BodyDeltaSpeed | BodyDeltaIsSprinting | BodyDeltaIsSliding | BodyDeltaIsStopping | BodyDeltaIsExtendedLeft | BodyDeltaIsExtendedRight;
+        private const ushort BodyDeltaLinearVelocity = 1 << 9;
+        private const ushort BodyDeltaAngularVelocity = 1 << 10;
+        private const ushort BodyDeltaHasFallen = 1 << 11;
+        private const ushort BodyDeltaFullMaskV6 = BodyDeltaPosition | BodyDeltaRotation | BodyDeltaStamina | BodyDeltaSpeed | BodyDeltaIsSprinting | BodyDeltaIsSliding | BodyDeltaIsStopping | BodyDeltaIsExtendedLeft | BodyDeltaIsExtendedRight;
+        private const ushort BodyDeltaFullMask = BodyDeltaFullMaskV6 | BodyDeltaLinearVelocity | BodyDeltaAngularVelocity | BodyDeltaHasFallen;
         private const byte SimpleTransformDeltaPosition = 1 << 0;
         private const byte SimpleTransformDeltaRotation = 1 << 1;
-        private const byte SimpleTransformDeltaFullMask = SimpleTransformDeltaPosition | SimpleTransformDeltaRotation;
+        private const byte SimpleTransformDeltaLinearVelocity = 1 << 2;
+        private const byte SimpleTransformDeltaAngularVelocity = 1 << 3;
+        private const byte SimpleTransformDeltaFullMaskV6 = SimpleTransformDeltaPosition | SimpleTransformDeltaRotation;
+        private const byte SimpleTransformDeltaFullMask = SimpleTransformDeltaFullMaskV6 | SimpleTransformDeltaLinearVelocity | SimpleTransformDeltaAngularVelocity;
         private const byte InputDeltaLookAngle = 1 << 0;
         private const byte InputDeltaBladeAngle = 1 << 1;
         private const byte InputDeltaTrackInput = 1 << 2;
@@ -78,17 +85,39 @@ namespace PuckReplayMod
                 throw new ArgumentNullException("session");
             }
 
-            using (FileStream stream = File.Create(filePath))
-            using (BinaryWriter writer = new BinaryWriter(stream, Encoding.UTF8))
+            ReplayChunkedRecordingWriter writer = null;
+            try
             {
-                WritePrelude(writer, Math.Min(ReplayModConstants.ReplayBinaryFormatVersion, 4));
-                WriteHeader(writer, session.Header);
+                writer = new ReplayChunkedRecordingWriter(
+                    filePath + ".chunks.tmp",
+                    session.Header,
+                    ChunkCompressionNone,
+                    ChunkEncodingRawEvents);
+
+                List<ReplayKeyframeDto> keyframes = session.Keyframes ?? new List<ReplayKeyframeDto>();
+                for (int i = 0; i < keyframes.Count; i++)
+                {
+                    ReplayKeyframeDto keyframe = keyframes[i];
+                    if (keyframe != null && keyframe.Snapshot != null)
+                    {
+                        writer.AddKeyframe(keyframe.Tick, keyframe.Snapshot);
+                    }
+                }
 
                 List<ReplayEventDto> events = session.Events ?? new List<ReplayEventDto>();
-                writer.Write(events.Count);
                 for (int i = 0; i < events.Count; i++)
                 {
-                    WriteEvent(writer, events[i]);
+                    writer.AppendEvent(events[i]);
+                }
+
+                writer.Complete(filePath, session.Header);
+                writer = null;
+            }
+            finally
+            {
+                if (writer != null)
+                {
+                    writer.Abort();
                 }
             }
         }
@@ -994,7 +1023,7 @@ namespace PuckReplayMod
                 Tick = tick,
                 Type = ToEventName(eventKind),
                 Payload = hasPayload
-                    ? (eventKind == EventTransformFrame ? (object)ReadDeltaTransformFrame(reader, state) : ReadPayload(reader, eventKind, containerVersion))
+                    ? (eventKind == EventTransformFrame ? (object)ReadDeltaTransformFrame(reader, state, containerVersion) : ReadPayload(reader, eventKind, containerVersion))
                     : null
             };
 
@@ -1015,13 +1044,13 @@ namespace PuckReplayMod
             WriteDeltaPlayerInputs(writer, payload.PlayerInputs, state);
         }
 
-        private static TransformFramePayload ReadDeltaTransformFrame(BinaryReader reader, DeltaTransformChunkState state)
+        private static TransformFramePayload ReadDeltaTransformFrame(BinaryReader reader, DeltaTransformChunkState state, int containerVersion)
         {
             return new TransformFramePayload
             {
-                PlayerBodies = ReadDeltaPlayerBodyTransforms(reader, state),
-                Sticks = ReadDeltaStickTransforms(reader, state),
-                Pucks = ReadDeltaPuckTransforms(reader, state),
+                PlayerBodies = ReadDeltaPlayerBodyTransforms(reader, state, containerVersion),
+                Sticks = ReadDeltaStickTransforms(reader, state, containerVersion),
+                Pucks = ReadDeltaPuckTransforms(reader, state, containerVersion),
                 PlayerInputs = ReadDeltaPlayerInputs(reader, state)
             };
         }
@@ -1050,6 +1079,16 @@ namespace PuckReplayMod
                 if ((mask & BodyDeltaRotation) != 0)
                 {
                     WriteQuaternion(writer, current.Rotation);
+                }
+
+                if ((mask & BodyDeltaLinearVelocity) != 0)
+                {
+                    WriteVector3(writer, current.LinearVelocity);
+                }
+
+                if ((mask & BodyDeltaAngularVelocity) != 0)
+                {
+                    WriteVector3(writer, current.AngularVelocity);
                 }
 
                 if ((mask & BodyDeltaStamina) != 0)
@@ -1087,11 +1126,16 @@ namespace PuckReplayMod
                     writer.Write(current.IsExtendedRight);
                 }
 
+                if ((mask & BodyDeltaHasFallen) != 0)
+                {
+                    writer.Write(current.HasFallen);
+                }
+
                 state.PlayerBodies[current.OwnerClientId] = current;
             }
         }
 
-        private static List<PlayerBodyTransformPayload> ReadDeltaPlayerBodyTransforms(BinaryReader reader, DeltaTransformChunkState state)
+        private static List<PlayerBodyTransformPayload> ReadDeltaPlayerBodyTransforms(BinaryReader reader, DeltaTransformChunkState state, int containerVersion)
         {
             int count = ReadCount(reader);
             List<PlayerBodyTransformPayload> items = new List<PlayerBodyTransformPayload>(count);
@@ -1101,7 +1145,8 @@ namespace PuckReplayMod
                 ushort mask = reader.ReadUInt16();
                 PlayerBodyTransformPayload previous;
                 state.PlayerBodies.TryGetValue(ownerClientId, out previous);
-                ValidateDeltaBaseline(previous, mask, BodyDeltaFullMask, "player body");
+                ushort fullMask = containerVersion >= 7 ? BodyDeltaFullMask : BodyDeltaFullMaskV6;
+                ValidateDeltaBaseline(previous, mask, fullMask, "player body");
                 PlayerBodyTransformPayload current = previous != null ? CloneBodyTransform(previous) : new PlayerBodyTransformPayload();
                 current.OwnerClientId = ownerClientId;
                 if ((mask & BodyDeltaPosition) != 0)
@@ -1112,6 +1157,16 @@ namespace PuckReplayMod
                 if ((mask & BodyDeltaRotation) != 0)
                 {
                     current.Rotation = ReadQuaternion(reader);
+                }
+
+                if (containerVersion >= 7 && (mask & BodyDeltaLinearVelocity) != 0)
+                {
+                    current.LinearVelocity = ReadVector3(reader);
+                }
+
+                if (containerVersion >= 7 && (mask & BodyDeltaAngularVelocity) != 0)
+                {
+                    current.AngularVelocity = ReadVector3(reader);
                 }
 
                 if ((mask & BodyDeltaStamina) != 0)
@@ -1149,6 +1204,11 @@ namespace PuckReplayMod
                     current.IsExtendedRight = reader.ReadBoolean();
                 }
 
+                if (containerVersion >= 7 && (mask & BodyDeltaHasFallen) != 0)
+                {
+                    current.HasFallen = reader.ReadBoolean();
+                }
+
                 state.PlayerBodies[ownerClientId] = CloneBodyTransform(current);
                 items.Add(current);
             }
@@ -1182,11 +1242,21 @@ namespace PuckReplayMod
                     WriteQuaternion(writer, current.Rotation);
                 }
 
+                if ((mask & SimpleTransformDeltaLinearVelocity) != 0)
+                {
+                    WriteVector3(writer, current.LinearVelocity);
+                }
+
+                if ((mask & SimpleTransformDeltaAngularVelocity) != 0)
+                {
+                    WriteVector3(writer, current.AngularVelocity);
+                }
+
                 state.Sticks[current.OwnerClientId] = current;
             }
         }
 
-        private static List<StickTransformPayload> ReadDeltaStickTransforms(BinaryReader reader, DeltaTransformChunkState state)
+        private static List<StickTransformPayload> ReadDeltaStickTransforms(BinaryReader reader, DeltaTransformChunkState state, int containerVersion)
         {
             int count = ReadCount(reader);
             List<StickTransformPayload> items = new List<StickTransformPayload>(count);
@@ -1196,7 +1266,8 @@ namespace PuckReplayMod
                 byte mask = reader.ReadByte();
                 StickTransformPayload previous;
                 state.Sticks.TryGetValue(ownerClientId, out previous);
-                ValidateDeltaBaseline(previous, mask, SimpleTransformDeltaFullMask, "stick");
+                byte fullMask = containerVersion >= 7 ? SimpleTransformDeltaFullMask : SimpleTransformDeltaFullMaskV6;
+                ValidateDeltaBaseline(previous, mask, fullMask, "stick");
                 StickTransformPayload current = previous != null ? CloneStickTransform(previous) : new StickTransformPayload();
                 current.OwnerClientId = ownerClientId;
                 if ((mask & SimpleTransformDeltaPosition) != 0)
@@ -1207,6 +1278,16 @@ namespace PuckReplayMod
                 if ((mask & SimpleTransformDeltaRotation) != 0)
                 {
                     current.Rotation = ReadQuaternion(reader);
+                }
+
+                if (containerVersion >= 7 && (mask & SimpleTransformDeltaLinearVelocity) != 0)
+                {
+                    current.LinearVelocity = ReadVector3(reader);
+                }
+
+                if (containerVersion >= 7 && (mask & SimpleTransformDeltaAngularVelocity) != 0)
+                {
+                    current.AngularVelocity = ReadVector3(reader);
                 }
 
                 state.Sticks[ownerClientId] = CloneStickTransform(current);
@@ -1242,11 +1323,21 @@ namespace PuckReplayMod
                     WriteQuaternion(writer, current.Rotation);
                 }
 
+                if ((mask & SimpleTransformDeltaLinearVelocity) != 0)
+                {
+                    WriteVector3(writer, current.LinearVelocity);
+                }
+
+                if ((mask & SimpleTransformDeltaAngularVelocity) != 0)
+                {
+                    WriteVector3(writer, current.AngularVelocity);
+                }
+
                 state.Pucks[current.NetworkObjectId] = current;
             }
         }
 
-        private static List<PuckTransformPayload> ReadDeltaPuckTransforms(BinaryReader reader, DeltaTransformChunkState state)
+        private static List<PuckTransformPayload> ReadDeltaPuckTransforms(BinaryReader reader, DeltaTransformChunkState state, int containerVersion)
         {
             int count = ReadCount(reader);
             List<PuckTransformPayload> items = new List<PuckTransformPayload>(count);
@@ -1256,7 +1347,8 @@ namespace PuckReplayMod
                 byte mask = reader.ReadByte();
                 PuckTransformPayload previous;
                 state.Pucks.TryGetValue(networkObjectId, out previous);
-                ValidateDeltaBaseline(previous, mask, SimpleTransformDeltaFullMask, "puck");
+                byte fullMask = containerVersion >= 7 ? SimpleTransformDeltaFullMask : SimpleTransformDeltaFullMaskV6;
+                ValidateDeltaBaseline(previous, mask, fullMask, "puck");
                 PuckTransformPayload current = previous != null ? ClonePuckTransform(previous) : new PuckTransformPayload();
                 current.NetworkObjectId = networkObjectId;
                 if ((mask & SimpleTransformDeltaPosition) != 0)
@@ -1267,6 +1359,16 @@ namespace PuckReplayMod
                 if ((mask & SimpleTransformDeltaRotation) != 0)
                 {
                     current.Rotation = ReadQuaternion(reader);
+                }
+
+                if (containerVersion >= 7 && (mask & SimpleTransformDeltaLinearVelocity) != 0)
+                {
+                    current.LinearVelocity = ReadVector3(reader);
+                }
+
+                if (containerVersion >= 7 && (mask & SimpleTransformDeltaAngularVelocity) != 0)
+                {
+                    current.AngularVelocity = ReadVector3(reader);
                 }
 
                 state.Pucks[networkObjectId] = ClonePuckTransform(current);
@@ -1374,6 +1476,16 @@ namespace PuckReplayMod
                 mask |= BodyDeltaRotation;
             }
 
+            if (!Vector3Equals(previous.LinearVelocity, current.LinearVelocity))
+            {
+                mask |= BodyDeltaLinearVelocity;
+            }
+
+            if (!Vector3Equals(previous.AngularVelocity, current.AngularVelocity))
+            {
+                mask |= BodyDeltaAngularVelocity;
+            }
+
             if (!FloatEquals(previous.Stamina, current.Stamina))
             {
                 mask |= BodyDeltaStamina;
@@ -1409,6 +1521,11 @@ namespace PuckReplayMod
                 mask |= BodyDeltaIsExtendedRight;
             }
 
+            if (previous.HasFallen != current.HasFallen)
+            {
+                mask |= BodyDeltaHasFallen;
+            }
+
             return mask;
         }
 
@@ -1430,6 +1547,16 @@ namespace PuckReplayMod
                 mask |= SimpleTransformDeltaRotation;
             }
 
+            if (!Vector3Equals(previous.LinearVelocity, current.LinearVelocity))
+            {
+                mask |= SimpleTransformDeltaLinearVelocity;
+            }
+
+            if (!Vector3Equals(previous.AngularVelocity, current.AngularVelocity))
+            {
+                mask |= SimpleTransformDeltaAngularVelocity;
+            }
+
             return mask;
         }
 
@@ -1449,6 +1576,16 @@ namespace PuckReplayMod
             if (!QuaternionEquals(previous.Rotation, current.Rotation))
             {
                 mask |= SimpleTransformDeltaRotation;
+            }
+
+            if (!Vector3Equals(previous.LinearVelocity, current.LinearVelocity))
+            {
+                mask |= SimpleTransformDeltaLinearVelocity;
+            }
+
+            if (!Vector3Equals(previous.AngularVelocity, current.AngularVelocity))
+            {
+                mask |= SimpleTransformDeltaAngularVelocity;
             }
 
             return mask;
@@ -1569,13 +1706,16 @@ namespace PuckReplayMod
                 OwnerClientId = payload.OwnerClientId,
                 Position = CloneVector3(payload.Position),
                 Rotation = CloneQuaternion(payload.Rotation),
+                LinearVelocity = CloneVector3(payload.LinearVelocity),
+                AngularVelocity = CloneVector3(payload.AngularVelocity),
                 Stamina = payload.Stamina,
                 Speed = payload.Speed,
                 IsSprinting = payload.IsSprinting,
                 IsSliding = payload.IsSliding,
                 IsStopping = payload.IsStopping,
                 IsExtendedLeft = payload.IsExtendedLeft,
-                IsExtendedRight = payload.IsExtendedRight
+                IsExtendedRight = payload.IsExtendedRight,
+                HasFallen = payload.HasFallen
             };
         }
 
@@ -1586,7 +1726,9 @@ namespace PuckReplayMod
             {
                 OwnerClientId = payload.OwnerClientId,
                 Position = CloneVector3(payload.Position),
-                Rotation = CloneQuaternion(payload.Rotation)
+                Rotation = CloneQuaternion(payload.Rotation),
+                LinearVelocity = CloneVector3(payload.LinearVelocity),
+                AngularVelocity = CloneVector3(payload.AngularVelocity)
             };
         }
 
@@ -1597,7 +1739,9 @@ namespace PuckReplayMod
             {
                 NetworkObjectId = payload.NetworkObjectId,
                 Position = CloneVector3(payload.Position),
-                Rotation = CloneQuaternion(payload.Rotation)
+                Rotation = CloneQuaternion(payload.Rotation),
+                LinearVelocity = CloneVector3(payload.LinearVelocity),
+                AngularVelocity = CloneVector3(payload.AngularVelocity)
             };
         }
 
@@ -1862,10 +2006,10 @@ namespace PuckReplayMod
                     return ReadBodyLifecycle(reader, containerVersion);
                 case EventStickSpawned:
                 case EventStickDespawned:
-                    return ReadStickSnapshot(reader);
+                    return ReadStickSnapshot(reader, containerVersion);
                 case EventPuckSpawned:
                 case EventPuckDespawned:
-                    return ReadPuckLifecycle(reader);
+                    return ReadPuckLifecycle(reader, containerVersion);
                 case EventPlayerState:
                     return ReadPlayerSnapshot(reader);
                 case EventGameState:
@@ -1996,8 +2140,8 @@ namespace PuckReplayMod
 
             payload.Players = ReadPlayerSnapshotList(reader);
             payload.PlayerBodies = ReadBodyLifecycleList(reader, containerVersion);
-            payload.Pucks = ReadPuckSnapshotList(reader);
-            payload.Sticks = ReadStickSnapshotList(reader);
+            payload.Pucks = ReadPuckSnapshotList(reader, containerVersion);
+            payload.Sticks = ReadStickSnapshotList(reader, containerVersion);
             payload.PlayerInputs = containerVersion >= 2 ? ReadPlayerInputList(reader) : new List<PlayerInputPayload>();
             return payload;
         }
@@ -2015,9 +2159,9 @@ namespace PuckReplayMod
         {
             return new TransformFramePayload
             {
-                PlayerBodies = ReadPlayerBodyTransformList(reader),
-                Sticks = ReadStickTransformList(reader),
-                Pucks = ReadPuckTransformList(reader),
+                PlayerBodies = ReadPlayerBodyTransformList(reader, containerVersion),
+                Sticks = ReadStickTransformList(reader, containerVersion),
+                Pucks = ReadPuckTransformList(reader, containerVersion),
                 PlayerInputs = containerVersion >= 2 ? ReadPlayerInputList(reader) : new List<PlayerInputPayload>()
             };
         }
@@ -2045,6 +2189,9 @@ namespace PuckReplayMod
             writer.Write(payload.OwnerClientId);
             WriteVector3(writer, payload.Position);
             WriteQuaternion(writer, payload.Rotation);
+            WriteVector3(writer, payload.LinearVelocity);
+            WriteVector3(writer, payload.AngularVelocity);
+            writer.Write(payload.HasFallen);
             writer.Write(payload.Player != null);
             if (payload.Player != null)
             {
@@ -2061,6 +2208,13 @@ namespace PuckReplayMod
                 Rotation = ReadQuaternion(reader)
             };
 
+            if (containerVersion >= 7)
+            {
+                payload.LinearVelocity = ReadVector3(reader);
+                payload.AngularVelocity = ReadVector3(reader);
+                payload.HasFallen = reader.ReadBoolean();
+            }
+
             if (containerVersion >= 3 && reader.ReadBoolean())
             {
                 payload.Player = ReadPlayerSnapshot(reader);
@@ -2075,16 +2229,26 @@ namespace PuckReplayMod
             writer.Write(payload.NetworkObjectId);
             WriteVector3(writer, payload.Position);
             WriteQuaternion(writer, payload.Rotation);
+            WriteVector3(writer, payload.LinearVelocity);
+            WriteVector3(writer, payload.AngularVelocity);
         }
 
-        private static PuckLifecyclePayload ReadPuckLifecycle(BinaryReader reader)
+        private static PuckLifecyclePayload ReadPuckLifecycle(BinaryReader reader, int containerVersion)
         {
-            return new PuckLifecyclePayload
+            PuckLifecyclePayload payload = new PuckLifecyclePayload
             {
                 NetworkObjectId = reader.ReadUInt64(),
                 Position = ReadVector3(reader),
                 Rotation = ReadQuaternion(reader)
             };
+
+            if (containerVersion >= 7)
+            {
+                payload.LinearVelocity = ReadVector3(reader);
+                payload.AngularVelocity = ReadVector3(reader);
+            }
+
+            return payload;
         }
 
         private static void WritePlayerSnapshot(BinaryWriter writer, PlayerSnapshotPayload payload)
@@ -2332,6 +2496,8 @@ namespace PuckReplayMod
                 writer.Write(payload.OwnerClientId);
                 WriteVector3(writer, payload.Position);
                 WriteQuaternion(writer, payload.Rotation);
+                WriteVector3(writer, payload.LinearVelocity);
+                WriteVector3(writer, payload.AngularVelocity);
                 writer.Write(payload.Stamina);
                 writer.Write(payload.Speed);
                 writer.Write(payload.IsSprinting);
@@ -2339,28 +2505,42 @@ namespace PuckReplayMod
                 writer.Write(payload.IsStopping);
                 writer.Write(payload.IsExtendedLeft);
                 writer.Write(payload.IsExtendedRight);
+                writer.Write(payload.HasFallen);
             }
         }
 
-        private static List<PlayerBodyTransformPayload> ReadPlayerBodyTransformList(BinaryReader reader)
+        private static List<PlayerBodyTransformPayload> ReadPlayerBodyTransformList(BinaryReader reader, int containerVersion)
         {
             int count = ReadCount(reader);
             List<PlayerBodyTransformPayload> items = new List<PlayerBodyTransformPayload>(count);
             for (int i = 0; i < count; i++)
             {
-                items.Add(new PlayerBodyTransformPayload
+                PlayerBodyTransformPayload payload = new PlayerBodyTransformPayload
                 {
                     OwnerClientId = reader.ReadUInt64(),
                     Position = ReadVector3(reader),
-                    Rotation = ReadQuaternion(reader),
-                    Stamina = reader.ReadSingle(),
-                    Speed = reader.ReadSingle(),
-                    IsSprinting = reader.ReadBoolean(),
-                    IsSliding = reader.ReadBoolean(),
-                    IsStopping = reader.ReadBoolean(),
-                    IsExtendedLeft = reader.ReadBoolean(),
-                    IsExtendedRight = reader.ReadBoolean()
-                });
+                    Rotation = ReadQuaternion(reader)
+                };
+
+                if (containerVersion >= 7)
+                {
+                    payload.LinearVelocity = ReadVector3(reader);
+                    payload.AngularVelocity = ReadVector3(reader);
+                }
+
+                payload.Stamina = reader.ReadSingle();
+                payload.Speed = reader.ReadSingle();
+                payload.IsSprinting = reader.ReadBoolean();
+                payload.IsSliding = reader.ReadBoolean();
+                payload.IsStopping = reader.ReadBoolean();
+                payload.IsExtendedLeft = reader.ReadBoolean();
+                payload.IsExtendedRight = reader.ReadBoolean();
+                if (containerVersion >= 7)
+                {
+                    payload.HasFallen = reader.ReadBoolean();
+                }
+
+                items.Add(payload);
             }
 
             return items;
@@ -2380,21 +2560,30 @@ namespace PuckReplayMod
                 writer.Write(payload.OwnerClientId);
                 WriteVector3(writer, payload.Position);
                 WriteQuaternion(writer, payload.Rotation);
+                WriteVector3(writer, payload.LinearVelocity);
+                WriteVector3(writer, payload.AngularVelocity);
             }
         }
 
-        private static List<StickTransformPayload> ReadStickTransformList(BinaryReader reader)
+        private static List<StickTransformPayload> ReadStickTransformList(BinaryReader reader, int containerVersion)
         {
             int count = ReadCount(reader);
             List<StickTransformPayload> items = new List<StickTransformPayload>(count);
             for (int i = 0; i < count; i++)
             {
-                items.Add(new StickTransformPayload
+                StickTransformPayload payload = new StickTransformPayload
                 {
                     OwnerClientId = reader.ReadUInt64(),
                     Position = ReadVector3(reader),
                     Rotation = ReadQuaternion(reader)
-                });
+                };
+                if (containerVersion >= 7)
+                {
+                    payload.LinearVelocity = ReadVector3(reader);
+                    payload.AngularVelocity = ReadVector3(reader);
+                }
+
+                items.Add(payload);
             }
 
             return items;
@@ -2414,21 +2603,30 @@ namespace PuckReplayMod
                 writer.Write(payload.NetworkObjectId);
                 WriteVector3(writer, payload.Position);
                 WriteQuaternion(writer, payload.Rotation);
+                WriteVector3(writer, payload.LinearVelocity);
+                WriteVector3(writer, payload.AngularVelocity);
             }
         }
 
-        private static List<PuckTransformPayload> ReadPuckTransformList(BinaryReader reader)
+        private static List<PuckTransformPayload> ReadPuckTransformList(BinaryReader reader, int containerVersion)
         {
             int count = ReadCount(reader);
             List<PuckTransformPayload> items = new List<PuckTransformPayload>(count);
             for (int i = 0; i < count; i++)
             {
-                items.Add(new PuckTransformPayload
+                PuckTransformPayload payload = new PuckTransformPayload
                 {
                     NetworkObjectId = reader.ReadUInt64(),
                     Position = ReadVector3(reader),
                     Rotation = ReadQuaternion(reader)
-                });
+                };
+                if (containerVersion >= 7)
+                {
+                    payload.LinearVelocity = ReadVector3(reader);
+                    payload.AngularVelocity = ReadVector3(reader);
+                }
+
+                items.Add(payload);
             }
 
             return items;
@@ -2538,21 +2736,30 @@ namespace PuckReplayMod
                 writer.Write(payload.NetworkObjectId);
                 WriteVector3(writer, payload.Position);
                 WriteQuaternion(writer, payload.Rotation);
+                WriteVector3(writer, payload.LinearVelocity);
+                WriteVector3(writer, payload.AngularVelocity);
             }
         }
 
-        private static List<PuckSnapshotPayload> ReadPuckSnapshotList(BinaryReader reader)
+        private static List<PuckSnapshotPayload> ReadPuckSnapshotList(BinaryReader reader, int containerVersion)
         {
             int count = ReadCount(reader);
             List<PuckSnapshotPayload> items = new List<PuckSnapshotPayload>(count);
             for (int i = 0; i < count; i++)
             {
-                items.Add(new PuckSnapshotPayload
+                PuckSnapshotPayload payload = new PuckSnapshotPayload
                 {
                     NetworkObjectId = reader.ReadUInt64(),
                     Position = ReadVector3(reader),
                     Rotation = ReadQuaternion(reader)
-                });
+                };
+                if (containerVersion >= 7)
+                {
+                    payload.LinearVelocity = ReadVector3(reader);
+                    payload.AngularVelocity = ReadVector3(reader);
+                }
+
+                items.Add(payload);
             }
 
             return items;
@@ -2572,6 +2779,8 @@ namespace PuckReplayMod
                 writer.Write(payload.OwnerClientId);
                 WriteVector3(writer, payload.Position);
                 WriteQuaternion(writer, payload.Rotation);
+                WriteVector3(writer, payload.LinearVelocity);
+                WriteVector3(writer, payload.AngularVelocity);
             }
         }
 
@@ -2581,33 +2790,50 @@ namespace PuckReplayMod
             writer.Write(payload.OwnerClientId);
             WriteVector3(writer, payload.Position);
             WriteQuaternion(writer, payload.Rotation);
+            WriteVector3(writer, payload.LinearVelocity);
+            WriteVector3(writer, payload.AngularVelocity);
         }
 
-        private static List<StickSnapshotPayload> ReadStickSnapshotList(BinaryReader reader)
+        private static List<StickSnapshotPayload> ReadStickSnapshotList(BinaryReader reader, int containerVersion)
         {
             int count = ReadCount(reader);
             List<StickSnapshotPayload> items = new List<StickSnapshotPayload>(count);
             for (int i = 0; i < count; i++)
             {
-                items.Add(new StickSnapshotPayload
+                StickSnapshotPayload payload = new StickSnapshotPayload
                 {
                     OwnerClientId = reader.ReadUInt64(),
                     Position = ReadVector3(reader),
                     Rotation = ReadQuaternion(reader)
-                });
+                };
+                if (containerVersion >= 7)
+                {
+                    payload.LinearVelocity = ReadVector3(reader);
+                    payload.AngularVelocity = ReadVector3(reader);
+                }
+
+                items.Add(payload);
             }
 
             return items;
         }
 
-        private static StickSnapshotPayload ReadStickSnapshot(BinaryReader reader)
+        private static StickSnapshotPayload ReadStickSnapshot(BinaryReader reader, int containerVersion)
         {
-            return new StickSnapshotPayload
+            StickSnapshotPayload payload = new StickSnapshotPayload
             {
                 OwnerClientId = reader.ReadUInt64(),
                 Position = ReadVector3(reader),
                 Rotation = ReadQuaternion(reader)
             };
+
+            if (containerVersion >= 7)
+            {
+                payload.LinearVelocity = ReadVector3(reader);
+                payload.AngularVelocity = ReadVector3(reader);
+            }
+
+            return payload;
         }
 
         private static void WriteVector3(BinaryWriter writer, Vector3Dto value)

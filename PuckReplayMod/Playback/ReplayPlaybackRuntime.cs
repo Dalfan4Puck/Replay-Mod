@@ -1,6 +1,4 @@
 using System;
-using System.Reflection;
-using HarmonyLib;
 using Unity.Netcode;
 using UnityEngine;
 
@@ -8,9 +6,10 @@ namespace PuckReplayMod
 {
     internal static class ReplayPlaybackRuntime
     {
-        private static readonly MethodInfo ServerTickMethod = AccessTools.Method(typeof(ReplayPlayer), "Server_Tick");
-        private static readonly FieldInfo TickAccumulatorField = AccessTools.Field(typeof(ReplayPlayer), "tickAccumulator");
         private const int MaxTicksPerFrame = 16;
+        private static Puck1235ReplayAdapter adapter;
+        private static float tickAccumulator;
+        private static int tickRate = 30;
 
         public static ReplayPlayer ControlledPlayer { get; private set; }
 
@@ -20,13 +19,15 @@ namespace PuckReplayMod
 
         public static int LastAppliedTick { get; private set; }
 
-        public static void Attach(ReplayPlayer replayPlayer)
+        public static void Attach(ReplayPlayer replayPlayer, Puck1235ReplayAdapter replayAdapter, int recordingTickRate)
         {
             ControlledPlayer = replayPlayer;
+            adapter = replayAdapter;
+            tickRate = Math.Max(1, recordingTickRate);
             IsPaused = false;
             PlaybackSpeed = 1f;
-            LastAppliedTick = replayPlayer != null ? replayPlayer.Tick : 0;
-            SetTickAccumulator(0f);
+            LastAppliedTick = replayAdapter != null ? replayAdapter.GetTick(replayPlayer) : 0;
+            tickAccumulator = 0f;
         }
 
         public static void Detach(ReplayPlayer replayPlayer)
@@ -37,9 +38,12 @@ namespace PuckReplayMod
             }
 
             ControlledPlayer = null;
+            adapter = null;
             IsPaused = false;
             PlaybackSpeed = 1f;
             LastAppliedTick = 0;
+            tickAccumulator = 0f;
+            tickRate = 30;
         }
 
         public static void SetPaused(bool paused)
@@ -47,7 +51,7 @@ namespace PuckReplayMod
             IsPaused = paused;
             if (paused)
             {
-                SetTickAccumulator(0f);
+                tickAccumulator = 0f;
             }
         }
 
@@ -56,14 +60,14 @@ namespace PuckReplayMod
             PlaybackSpeed = Mathf.Clamp(speed, 0.1f, 5f);
         }
 
-        public static bool TryUpdateControlledReplay(ReplayPlayer replayPlayer)
+        public static bool TryUpdateControlledReplay(ReplayPlayer replayPlayer, float deltaTime)
         {
             if (ControlledPlayer != replayPlayer)
             {
                 return false;
             }
 
-            if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsServer || replayPlayer == null || !replayPlayer.IsReplaying)
+            if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsServer || replayPlayer == null || !replayPlayer.IsReplaying || adapter == null)
             {
                 return true;
             }
@@ -73,76 +77,56 @@ namespace PuckReplayMod
                 return true;
             }
 
-            if (replayPlayer.EventMap == null || replayPlayer.EventMap.Count == 0 || ServerTickMethod == null)
-            {
-                return true;
-            }
-
-            int maxTick = GetMaxEventTick(replayPlayer);
-            if (replayPlayer.Tick > maxTick)
+            int maxTick = adapter.LastTick;
+            if (LastAppliedTick >= maxTick)
             {
                 PauseAtEnd(replayPlayer, maxTick);
                 return true;
             }
 
-            float accumulator = GetTickAccumulator() + (Time.deltaTime * replayPlayer.TickRate * PlaybackSpeed);
-            int ticksToRun = Mathf.Min(Mathf.FloorToInt(accumulator), MaxTicksPerFrame);
+            tickAccumulator += Mathf.Max(0f, deltaTime) * tickRate * PlaybackSpeed;
+            int ticksToRun = Mathf.Min(Mathf.FloorToInt(tickAccumulator), MaxTicksPerFrame);
             if (ticksToRun <= 0)
             {
-                SetTickAccumulator(accumulator);
                 return true;
             }
 
-            accumulator -= ticksToRun;
+            tickAccumulator -= ticksToRun;
             for (int i = 0; i < ticksToRun; i++)
             {
-                if (!replayPlayer.IsReplaying)
+                int nextTick = LastAppliedTick + 1;
+                if (nextTick > maxTick)
+                {
+                    PauseAtEnd(replayPlayer, maxTick);
+                    break;
+                }
+
+                if (!adapter.ApplyTick(replayPlayer, nextTick))
                 {
                     break;
                 }
 
-                try
+                LastAppliedTick = nextTick;
+                if (LastAppliedTick >= maxTick)
                 {
-                    ServerTickMethod.Invoke(replayPlayer, new object[] { replayPlayer.Tick, false });
-                    LastAppliedTick = replayPlayer.Tick;
-                }
-                catch (Exception exception)
-                {
-                    ReplayModLog.Warning("Controlled replay tick failed: " + exception.Message);
+                    PauseAtEnd(replayPlayer, maxTick);
                     break;
-                }
-
-                if (replayPlayer.IsReplaying)
-                {
-                    replayPlayer.Tick++;
-                    if (replayPlayer.Tick > maxTick)
-                    {
-                        PauseAtEnd(replayPlayer, maxTick);
-                        return true;
-                    }
                 }
             }
 
-            SetTickAccumulator(accumulator);
             return true;
-        }
-
-        public static bool ShouldApplyEventsInstantly(ReplayPlayer replayPlayer)
-        {
-            return ControlledPlayer == replayPlayer && IsPaused;
         }
 
         public static void SetVisibleTick(ReplayPlayer replayPlayer, int tick)
         {
-            if (ControlledPlayer != replayPlayer || replayPlayer == null)
+            if (ControlledPlayer != replayPlayer || replayPlayer == null || adapter == null)
             {
                 return;
             }
 
-            int maxTick = replayPlayer.EventMap != null && replayPlayer.EventMap.Count > 0 ? GetMaxEventTick(replayPlayer) : int.MaxValue;
-            LastAppliedTick = Math.Min(Math.Max(0, tick), maxTick);
-            replayPlayer.Tick = LastAppliedTick + 1;
-            SetTickAccumulator(0f);
+            LastAppliedTick = Mathf.Clamp(tick, 0, adapter.LastTick);
+            adapter.SetTick(replayPlayer, LastAppliedTick);
+            tickAccumulator = 0f;
         }
 
         public static void RunImmediateThrough(ReplayPlayer replayPlayer, int targetTick)
@@ -152,47 +136,34 @@ namespace PuckReplayMod
 
         public static void RunImmediateThrough(ReplayPlayer replayPlayer, int targetTick, int maxTicks)
         {
-            if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsServer || replayPlayer == null || !replayPlayer.IsReplaying)
+            if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsServer || replayPlayer == null || !replayPlayer.IsReplaying || adapter == null)
             {
                 return;
             }
 
-            if (replayPlayer.EventMap == null || replayPlayer.EventMap.Count == 0 || ServerTickMethod == null)
-            {
-                return;
-            }
-
-            int maxTick = GetMaxEventTick(replayPlayer);
-            targetTick = Mathf.Min(targetTick, maxTick);
+            int maxTick = adapter.LastTick;
+            targetTick = Mathf.Clamp(targetTick, 0, maxTick);
             int guard = 0;
             int guardLimit = Math.Max(1, maxTicks);
-            while (replayPlayer.IsReplaying && replayPlayer.Tick <= targetTick && guard < guardLimit)
+            while (LastAppliedTick < targetTick && guard < guardLimit)
             {
                 guard++;
-                try
+                int nextTick = LastAppliedTick + 1;
+                if (!adapter.ApplyTick(replayPlayer, nextTick))
                 {
-                    ServerTickMethod.Invoke(replayPlayer, new object[] { replayPlayer.Tick, false });
-                    LastAppliedTick = replayPlayer.Tick;
-                }
-                catch (Exception exception)
-                {
-                    ReplayModLog.Warning("Immediate replay seek tick failed: " + exception.Message);
                     break;
                 }
 
-                if (replayPlayer.IsReplaying)
-                {
-                    replayPlayer.Tick++;
-                }
+                LastAppliedTick = nextTick;
             }
 
-            if (replayPlayer.IsReplaying && replayPlayer.Tick > maxTick)
+            if (LastAppliedTick >= maxTick)
             {
                 PauseAtEnd(replayPlayer, maxTick);
                 return;
             }
 
-            SetTickAccumulator(0f);
+            tickAccumulator = 0f;
         }
 
         public static int GetVisibleTick(ReplayPlayer replayPlayer)
@@ -202,7 +173,7 @@ namespace PuckReplayMod
                 return LastAppliedTick;
             }
 
-            return replayPlayer != null ? replayPlayer.Tick : 0;
+            return replayPlayer != null && adapter != null ? adapter.GetTick(replayPlayer) : 0;
         }
 
         public static float GetInterpolationFraction(ReplayPlayer replayPlayer)
@@ -212,50 +183,19 @@ namespace PuckReplayMod
                 return 0f;
             }
 
-            return Mathf.Clamp01(GetTickAccumulator());
-        }
-
-        private static int GetMaxEventTick(ReplayPlayer replayPlayer)
-        {
-            if (replayPlayer == null || replayPlayer.EventMap == null || replayPlayer.EventMap.Count == 0)
-            {
-                return 0;
-            }
-
-            return replayPlayer.EventMap.Keys[replayPlayer.EventMap.Keys.Count - 1];
+            return Mathf.Clamp01(tickAccumulator);
         }
 
         private static void PauseAtEnd(ReplayPlayer replayPlayer, int maxTick)
         {
             LastAppliedTick = Math.Max(0, maxTick);
-            if (replayPlayer != null)
+            if (adapter != null)
             {
-                replayPlayer.Tick = LastAppliedTick + 1;
+                adapter.SetTick(replayPlayer, LastAppliedTick);
             }
 
             IsPaused = true;
-            SetTickAccumulator(0f);
-        }
-
-        private static float GetTickAccumulator()
-        {
-            if (ControlledPlayer == null || TickAccumulatorField == null)
-            {
-                return 0f;
-            }
-
-            object value = TickAccumulatorField.GetValue(ControlledPlayer);
-            return value is float ? (float)value : 0f;
-        }
-
-        private static void SetTickAccumulator(float value)
-        {
-            if (ControlledPlayer == null || TickAccumulatorField == null)
-            {
-                return;
-            }
-
-            TickAccumulatorField.SetValue(ControlledPlayer, value);
+            tickAccumulator = 0f;
         }
     }
 }

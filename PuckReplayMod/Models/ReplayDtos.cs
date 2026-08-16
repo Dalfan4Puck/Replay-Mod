@@ -151,6 +151,8 @@ namespace PuckReplayMod
         public ulong OwnerClientId;
         public Vector3Dto Position;
         public QuaternionDto Rotation;
+        public Vector3Dto LinearVelocity;
+        public Vector3Dto AngularVelocity;
         public float Stamina;
         public float Speed;
         public bool IsSprinting;
@@ -158,6 +160,7 @@ namespace PuckReplayMod
         public bool IsStopping;
         public bool IsExtendedLeft;
         public bool IsExtendedRight;
+        public bool HasFallen;
     }
 
     [Serializable]
@@ -166,6 +169,8 @@ namespace PuckReplayMod
         public ulong OwnerClientId;
         public Vector3Dto Position;
         public QuaternionDto Rotation;
+        public Vector3Dto LinearVelocity;
+        public Vector3Dto AngularVelocity;
     }
 
     [Serializable]
@@ -174,6 +179,8 @@ namespace PuckReplayMod
         public ulong NetworkObjectId;
         public Vector3Dto Position;
         public QuaternionDto Rotation;
+        public Vector3Dto LinearVelocity;
+        public Vector3Dto AngularVelocity;
     }
 
     [Serializable]
@@ -240,6 +247,8 @@ namespace PuckReplayMod
         public ulong NetworkObjectId;
         public Vector3Dto Position;
         public QuaternionDto Rotation;
+        public Vector3Dto LinearVelocity;
+        public Vector3Dto AngularVelocity;
     }
 
     [Serializable]
@@ -248,6 +257,8 @@ namespace PuckReplayMod
         public ulong OwnerClientId;
         public Vector3Dto Position;
         public QuaternionDto Rotation;
+        public Vector3Dto LinearVelocity;
+        public Vector3Dto AngularVelocity;
     }
 
     [Serializable]
@@ -329,6 +340,9 @@ namespace PuckReplayMod
         public ulong OwnerClientId;
         public Vector3Dto Position;
         public QuaternionDto Rotation;
+        public Vector3Dto LinearVelocity;
+        public Vector3Dto AngularVelocity;
+        public bool HasFallen;
         public PlayerSnapshotPayload Player;
     }
 
@@ -338,6 +352,8 @@ namespace PuckReplayMod
         public ulong NetworkObjectId;
         public Vector3Dto Position;
         public QuaternionDto Rotation;
+        public Vector3Dto LinearVelocity;
+        public Vector3Dto AngularVelocity;
     }
 
     [Serializable]

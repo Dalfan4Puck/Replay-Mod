@@ -146,9 +146,18 @@ namespace PuckReplayMod
                 this.EnsurePlayerSpawned(eventMap, tick, player);
             }
 
+            foreach (BodyLifecyclePayload body in snapshot.PlayerBodies)
+            {
+                this.TrackPlayer(body.Player);
+                this.EnsurePlayerSpawned(eventMap, tick, this.GetOrCreatePlayer(body.OwnerClientId));
+                this.EnsureBodySpawned(eventMap, tick, body.OwnerClientId, ToVector3(body.Position), ToQuaternion(body.Rotation));
+                this.AddBodySpawnPose(eventMap, tick, body);
+            }
+
             foreach (StickSnapshotPayload stick in snapshot.Sticks)
             {
                 this.EnsureStickSpawned(eventMap, tick, stick.OwnerClientId, ToVector3(stick.Position), ToQuaternion(stick.Rotation));
+                this.AddStickSpawnPose(eventMap, tick, stick);
             }
 
             if (snapshot.PlayerInputs != null)
@@ -159,16 +168,10 @@ namespace PuckReplayMod
                 }
             }
 
-            foreach (BodyLifecyclePayload body in snapshot.PlayerBodies)
-            {
-                this.TrackPlayer(body.Player);
-                this.EnsurePlayerSpawned(eventMap, tick, this.GetOrCreatePlayer(body.OwnerClientId));
-                this.EnsureBodySpawned(eventMap, tick, body.OwnerClientId, ToVector3(body.Position), ToQuaternion(body.Rotation));
-            }
-
             foreach (PuckSnapshotPayload puck in snapshot.Pucks)
             {
                 this.EnsurePuckSpawned(eventMap, tick, puck.NetworkObjectId, ToVector3(puck.Position), ToQuaternion(puck.Rotation));
+                this.AddPuckSpawnPose(eventMap, tick, puck.NetworkObjectId, puck.Position, puck.Rotation, puck.LinearVelocity, puck.AngularVelocity);
             }
         }
 
@@ -185,18 +188,21 @@ namespace PuckReplayMod
                 Quaternion rotation = ToQuaternion(body.Rotation);
                 this.EnsurePlayerSpawned(eventMap, tick, this.GetOrCreatePlayer(body.OwnerClientId));
                 this.EnsureBodySpawned(eventMap, tick, body.OwnerClientId, position, rotation);
-                this.Add(eventMap, tick, "PlayerBodyMove", new ReplayPlayerBodyMove
+                this.Add(eventMap, tick, "PlayerBodyMove", new ReplayBodyPoseFrame
                 {
                     OwnerClientId = body.OwnerClientId,
                     Position = position,
                     Rotation = rotation,
+                    LinearVelocity = ToVector3(body.LinearVelocity),
+                    AngularVelocity = ToVector3(body.AngularVelocity),
                     Stamina = body.Stamina,
                     Speed = body.Speed,
                     IsSprinting = body.IsSprinting,
                     IsSliding = body.IsSliding,
                     IsStopping = body.IsStopping,
                     IsExtendedLeft = body.IsExtendedLeft,
-                    IsExtendedRight = body.IsExtendedRight
+                    IsExtendedRight = body.IsExtendedRight,
+                    HasFallen = body.HasFallen
                 });
                 this.playerMoveEvents++;
             }
@@ -207,11 +213,13 @@ namespace PuckReplayMod
                 Quaternion rotation = ToQuaternion(stick.Rotation);
                 this.EnsurePlayerSpawned(eventMap, tick, this.GetOrCreatePlayer(stick.OwnerClientId));
                 this.EnsureStickSpawned(eventMap, tick, stick.OwnerClientId, position, rotation);
-                this.Add(eventMap, tick, "StickMove", new ReplayStickMove
+                this.Add(eventMap, tick, "StickMove", new ReplayStickPoseFrame
                 {
                     OwnerClientId = stick.OwnerClientId,
                     Position = position,
-                    Rotation = rotation
+                    Rotation = rotation,
+                    LinearVelocity = ToVector3(stick.LinearVelocity),
+                    AngularVelocity = ToVector3(stick.AngularVelocity)
                 });
                 this.stickMoveEvents++;
             }
@@ -221,11 +229,13 @@ namespace PuckReplayMod
                 Vector3 position = ToVector3(puck.Position);
                 Quaternion rotation = ToQuaternion(puck.Rotation);
                 this.EnsurePuckSpawned(eventMap, tick, puck.NetworkObjectId, position, rotation);
-                this.Add(eventMap, tick, "PuckMove", new ReplayPuckMove
+                this.Add(eventMap, tick, "PuckMove", new ReplayPuckPoseFrame
                 {
                     NetworkObjectId = puck.NetworkObjectId,
                     Position = position,
-                    Rotation = rotation
+                    Rotation = rotation,
+                    LinearVelocity = ToVector3(puck.LinearVelocity),
+                    AngularVelocity = ToVector3(puck.AngularVelocity)
                 });
                 this.puckMoveEvents++;
             }
@@ -285,6 +295,7 @@ namespace PuckReplayMod
 
             this.EnsurePlayerSpawned(eventMap, tick, this.GetOrCreatePlayer(payload.OwnerClientId));
             this.EnsureBodySpawned(eventMap, tick, payload.OwnerClientId, ToVector3(payload.Position), ToQuaternion(payload.Rotation));
+            this.AddBodySpawnPose(eventMap, tick, payload);
         }
 
         private void ConvertPlayerBodyDespawned(SortedList<int, List<ValueTuple<string, object>>> eventMap, int tick, BodyLifecyclePayload payload)
@@ -327,6 +338,7 @@ namespace PuckReplayMod
 
             this.EnsurePlayerSpawned(eventMap, tick, this.GetOrCreatePlayer(payload.OwnerClientId));
             this.EnsureStickSpawned(eventMap, tick, payload.OwnerClientId, ToVector3(payload.Position), ToQuaternion(payload.Rotation));
+            this.AddStickSpawnPose(eventMap, tick, payload);
         }
 
         private void ConvertStickDespawned(SortedList<int, List<ValueTuple<string, object>>> eventMap, int tick, StickSnapshotPayload payload)
@@ -356,6 +368,7 @@ namespace PuckReplayMod
             }
 
             this.EnsurePuckSpawned(eventMap, tick, payload.NetworkObjectId, ToVector3(payload.Position), ToQuaternion(payload.Rotation));
+            this.AddPuckSpawnPose(eventMap, tick, payload.NetworkObjectId, payload.Position, payload.Rotation, payload.LinearVelocity, payload.AngularVelocity);
         }
 
         private void ConvertPuckDespawned(SortedList<int, List<ValueTuple<string, object>>> eventMap, int tick, PuckLifecyclePayload payload)
@@ -502,13 +515,68 @@ namespace PuckReplayMod
                 return;
             }
 
-            this.Add(eventMap, tick, "PlayerInput", new ReplayPlayerInput
+            this.Add(eventMap, tick, "PlayerInput", new ReplayInputFrame
             {
                 OwnerClientId = input.OwnerClientId,
                 LookAngleInput = ToVector2(input.LookAngleInput),
                 BladeAngleInput = input.BladeAngleInput,
                 TrackInput = input.TrackInput,
                 LookInput = input.LookInput
+            });
+        }
+
+        private void AddBodySpawnPose(SortedList<int, List<ValueTuple<string, object>>> eventMap, int tick, BodyLifecyclePayload body)
+        {
+            if (body == null)
+            {
+                return;
+            }
+
+            this.Add(eventMap, tick, "PlayerBodyMove", new ReplayBodyPoseFrame
+            {
+                OwnerClientId = body.OwnerClientId,
+                Position = ToVector3(body.Position),
+                Rotation = ToQuaternion(body.Rotation),
+                LinearVelocity = ToVector3(body.LinearVelocity),
+                AngularVelocity = ToVector3(body.AngularVelocity),
+                HasFallen = body.HasFallen,
+                HasBodyState = false
+            });
+        }
+
+        private void AddStickSpawnPose(SortedList<int, List<ValueTuple<string, object>>> eventMap, int tick, StickSnapshotPayload stick)
+        {
+            if (stick == null)
+            {
+                return;
+            }
+
+            this.Add(eventMap, tick, "StickMove", new ReplayStickPoseFrame
+            {
+                OwnerClientId = stick.OwnerClientId,
+                Position = ToVector3(stick.Position),
+                Rotation = ToQuaternion(stick.Rotation),
+                LinearVelocity = ToVector3(stick.LinearVelocity),
+                AngularVelocity = ToVector3(stick.AngularVelocity)
+            });
+        }
+
+        private void AddPuckSpawnPose(
+            SortedList<int, List<ValueTuple<string, object>>> eventMap,
+            int tick,
+            ulong networkObjectId,
+            Vector3Dto position,
+            QuaternionDto rotation,
+            Vector3Dto linearVelocity,
+            Vector3Dto angularVelocity)
+        {
+            this.Add(eventMap, tick, "PuckMove", new ReplayPuckPoseFrame
+            {
+                NetworkObjectId = networkObjectId,
+                Position = ToVector3(position),
+                Rotation = ToQuaternion(rotation),
+                LinearVelocity = ToVector3(linearVelocity),
+                AngularVelocity = ToVector3(angularVelocity)
             });
         }
 
