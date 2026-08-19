@@ -364,6 +364,7 @@ namespace PuckReplayMod
                     TrackInput = input.TrackInput,
                     LookInput = input.LookInput
                 });
+                tracks.MoveInput.Append(tick, input.MoveInput);
             }
         }
 
@@ -415,6 +416,13 @@ namespace PuckReplayMod
                     player.PlayerInput.TrackInput.ServerValue = input.TrackInput;
                     player.PlayerInput.LookInput.ClientValue = input.LookInput;
                     player.PlayerInput.LookInput.ServerValue = input.LookInput;
+                }
+
+                Vector2 moveInput;
+                if (player.PlayerInput != null && tracks.MoveInput.TryGetAtOrBefore(tick, out moveInput))
+                {
+                    player.PlayerInput.MoveInput.ClientValue = moveInput;
+                    player.PlayerInput.MoveInput.ServerValue = moveInput;
                 }
             }
         }
@@ -556,6 +564,7 @@ namespace PuckReplayMod
             public readonly ReplayTrack<ReplayPoseSample> Pose = new ReplayTrack<ReplayPoseSample>(0);
             public readonly ReplayTrack<ReplayPlayerBodyStateSample> State = new ReplayTrack<ReplayPlayerBodyStateSample>(0);
             public readonly ReplayTrack<ReplayPlayerInputSample> Input = new ReplayTrack<ReplayPlayerInputSample>(0);
+            public readonly ReplayTrack<Vector2> MoveInput = new ReplayTrack<Vector2>(0);
             public readonly ReplayTrack<ExtendedBodyState> ExtendedState = new ReplayTrack<ExtendedBodyState>(0);
         }
 

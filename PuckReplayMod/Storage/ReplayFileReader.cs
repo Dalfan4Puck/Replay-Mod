@@ -606,6 +606,10 @@ namespace PuckReplayMod
                     return payloadToken.ToObject<MarkerPayload>();
                 case "GoalScored":
                     return payloadToken.ToObject<GoalScoredPayload>();
+                case "StickPuckContact":
+                    return payloadToken.ToObject<PuckContactPayload>();
+                case "PuckCarrier":
+                    return payloadToken.ToObject<PuckCarrierPayload>();
                 default:
                     return payloadToken;
             }

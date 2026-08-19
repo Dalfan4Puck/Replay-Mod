@@ -1381,9 +1381,13 @@ namespace PuckReplayMod
             header.Magic = ReplayModConstants.ReplayMagic;
             if (header.FormatVersion <= 0)
             {
-                if (containerVersion >= 8)
+                if (containerVersion >= 9)
                 {
                     header.FormatVersion = ReplayModConstants.ReplayDtoFormatVersion;
+                }
+                else if (containerVersion >= 8)
+                {
+                    header.FormatVersion = 6;
                 }
                 else if (containerVersion >= 7)
                 {

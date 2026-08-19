@@ -54,5 +54,6 @@ namespace PuckReplayMod
         public sbyte BladeAngleInput;
         public bool TrackInput;
         public bool LookInput;
+        public Vector2 MoveInput;
     }
 }

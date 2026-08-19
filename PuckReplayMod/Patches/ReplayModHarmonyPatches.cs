@@ -611,6 +611,26 @@ namespace PuckReplayMod
         }
     }
 
+    [HarmonyPatch(typeof(Puck), "OnCollisionEnter")]
+    public static class PuckCollisionEnterRecordPatch
+    {
+        [HarmonyPostfix]
+        public static void Postfix(Puck __instance, Collision collision)
+        {
+            ReplayContactCapture.NotifyCollision(__instance, collision, true);
+        }
+    }
+
+    [HarmonyPatch(typeof(Puck), "OnCollisionExit")]
+    public static class PuckCollisionExitRecordPatch
+    {
+        [HarmonyPostfix]
+        public static void Postfix(Puck __instance, Collision collision)
+        {
+            ReplayContactCapture.NotifyCollision(__instance, collision, false);
+        }
+    }
+
     [HarmonyPatch(typeof(StickPositioner), "FixedUpdate")]
     public static class StickPositionerFixedUpdateDuringPausedReplayPatch
     {

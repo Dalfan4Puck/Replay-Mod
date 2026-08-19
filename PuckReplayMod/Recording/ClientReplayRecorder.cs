@@ -17,6 +17,8 @@ namespace PuckReplayMod
         private readonly ReplayStorageService storage;
         private readonly List<Player> activeBodyPlayers = new List<Player>(16);
         private readonly List<Puck> activePucks = new List<Puck>(16);
+        private readonly List<PuckContactPayload> pendingContacts = new List<PuckContactPayload>(8);
+        private readonly List<PuckCarrierPayload> pendingCarriers = new List<PuckCarrierPayload>(4);
         private readonly List<Task<ReplaySaveResult>> pendingSaveTasks = new List<Task<ReplaySaveResult>>();
 
         private ReplaySessionData currentSession;
@@ -398,6 +400,7 @@ namespace PuckReplayMod
             this.TrackGameSeen(initialSnapshot.GameState);
             this.RecordEvent("InitialSnapshot", initialSnapshot);
             this.RecordKeyframe(initialSnapshot);
+            ReplayContactCapture.BeginSession();
             this.nextKeyframeTick = Math.Max(1, this.currentSession.Header.TickRate * this.GetKeyframeIntervalSeconds());
             ReplayModLog.Info((isInstantReplay ? "Instant Replay buffering started" : "Recording started") + " (" + reason + ").");
             Action recordingStateChanged = this.RecordingStateChanged;
@@ -416,6 +419,7 @@ namespace PuckReplayMod
                 return;
             }
 
+            ReplayContactCapture.EndSession();
             ReplaySessionData session = this.currentSession;
             ReplayChunkedRecordingWriter writer = this.currentWriter;
             bool saveConfirmed = this.currentRecordingSaveConfirmed;
@@ -1041,6 +1045,7 @@ namespace PuckReplayMod
 
         private void RecordTransformFrame()
         {
+            this.RecordPendingPhysicsEvents();
             TransformFramePayload frame = new TransformFramePayload(this.activeBodyPlayers.Count, this.activeBodyPlayers.Count, this.activePucks.Count);
             for (int i = this.activeBodyPlayers.Count - 1; i >= 0; i--)
             {
@@ -1254,8 +1259,23 @@ namespace PuckReplayMod
                 LookAngleInput = Vector2Dto.From(input.LookAngleInput.ServerValue),
                 BladeAngleInput = input.BladeAngleInput.ServerValue,
                 TrackInput = input.TrackInput.ServerValue,
-                LookInput = input.LookInput.ServerValue
+                LookInput = input.LookInput.ServerValue,
+                MoveInput = Vector2Dto.From(input.MoveInput.ServerValue)
             };
+        }
+
+        private void RecordPendingPhysicsEvents()
+        {
+            ReplayContactCapture.Drain(this.pendingContacts, this.pendingCarriers);
+            for (int i = 0; i < this.pendingContacts.Count; i++)
+            {
+                this.RecordEvent("StickPuckContact", this.pendingContacts[i]);
+            }
+
+            for (int i = 0; i < this.pendingCarriers.Count; i++)
+            {
+                this.RecordEvent("PuckCarrier", this.pendingCarriers[i]);
+            }
         }
 
         private GoalScoredPayload BuildGoalScoredPayload(Dictionary<string, object> message)

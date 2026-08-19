@@ -25,6 +25,8 @@ namespace PuckReplayMod
         private const byte EventStickSpawned = 14;
         private const byte EventStickDespawned = 15;
         private const byte EventGoalScored = 16;
+        private const byte EventStickPuckContact = 17;
+        private const byte EventPuckCarrier = 18;
         internal const string ChunkMagic = "RCH1";
         internal const string KeyframeMagic = "RKF1";
         internal const string IndexMagic = "RIDX";
@@ -71,7 +73,9 @@ namespace PuckReplayMod
         private const byte InputDeltaBladeAngle = 1 << 1;
         private const byte InputDeltaTrackInput = 1 << 2;
         private const byte InputDeltaLookInput = 1 << 3;
-        private const byte InputDeltaFullMask = InputDeltaLookAngle | InputDeltaBladeAngle | InputDeltaTrackInput | InputDeltaLookInput;
+        private const byte InputDeltaMoveInput = 1 << 4;
+        private const byte InputDeltaFullMaskV8 = InputDeltaLookAngle | InputDeltaBladeAngle | InputDeltaTrackInput | InputDeltaLookInput;
+        private const byte InputDeltaFullMask = InputDeltaFullMaskV8 | InputDeltaMoveInput;
         private static readonly uint[] Crc32Table = CreateCrc32Table();
 
         public static bool IsBinaryReplay(string filePath)
@@ -575,6 +579,12 @@ namespace PuckReplayMod
                 case EventGoalScored:
                     WriteGoalScored(writer, replayEvent.Payload as GoalScoredPayload);
                     return;
+                case EventStickPuckContact:
+                    WritePuckContact(writer, replayEvent.Payload as PuckContactPayload);
+                    return;
+                case EventPuckCarrier:
+                    WritePuckCarrier(writer, replayEvent.Payload as PuckCarrierPayload);
+                    return;
                 default:
                     throw new InvalidDataException("Unknown binary event kind: " + eventKind + ".");
             }
@@ -1060,7 +1070,7 @@ namespace PuckReplayMod
                 PlayerBodies = ReadDeltaPlayerBodyTransforms(reader, state, containerVersion),
                 Sticks = ReadDeltaStickTransforms(reader, state, containerVersion),
                 Pucks = ReadDeltaPuckTransforms(reader, state, containerVersion),
-                PlayerInputs = ReadDeltaPlayerInputs(reader, state)
+                PlayerInputs = ReadDeltaPlayerInputs(reader, state, containerVersion)
             };
         }
 
@@ -1429,21 +1439,27 @@ namespace PuckReplayMod
                     writer.Write(current.LookInput);
                 }
 
+                if ((mask & InputDeltaMoveInput) != 0)
+                {
+                    WriteVector2(writer, current.MoveInput);
+                }
+
                 state.PlayerInputs[current.OwnerClientId] = current;
             }
         }
 
-        private static List<PlayerInputPayload> ReadDeltaPlayerInputs(BinaryReader reader, DeltaTransformChunkState state)
+        private static List<PlayerInputPayload> ReadDeltaPlayerInputs(BinaryReader reader, DeltaTransformChunkState state, int containerVersion)
         {
             int count = ReadCount(reader);
             List<PlayerInputPayload> items = new List<PlayerInputPayload>(count);
+            byte fullMask = containerVersion >= 9 ? InputDeltaFullMask : InputDeltaFullMaskV8;
             for (int i = 0; i < count; i++)
             {
                 ulong ownerClientId = reader.ReadUInt64();
                 byte mask = reader.ReadByte();
                 PlayerInputPayload previous;
                 state.PlayerInputs.TryGetValue(ownerClientId, out previous);
-                ValidateDeltaBaseline(previous, mask, InputDeltaFullMask, "player input");
+                ValidateDeltaBaseline(previous, mask, fullMask, "player input");
                 PlayerInputPayload current = previous != null ? ClonePlayerInput(previous) : new PlayerInputPayload();
                 current.OwnerClientId = ownerClientId;
                 if ((mask & InputDeltaLookAngle) != 0)
@@ -1464,6 +1480,11 @@ namespace PuckReplayMod
                 if ((mask & InputDeltaLookInput) != 0)
                 {
                     current.LookInput = reader.ReadBoolean();
+                }
+
+                if (containerVersion >= 9 && (mask & InputDeltaMoveInput) != 0)
+                {
+                    current.MoveInput = ReadVector2(reader);
                 }
 
                 state.PlayerInputs[ownerClientId] = ClonePlayerInput(current);
@@ -1833,6 +1854,11 @@ namespace PuckReplayMod
                 mask |= InputDeltaLookInput;
             }
 
+            if (!Vector2Equals(previous.MoveInput, current.MoveInput))
+            {
+                mask |= InputDeltaMoveInput;
+            }
+
             return mask;
         }
 
@@ -1977,7 +2003,8 @@ namespace PuckReplayMod
                 LookAngleInput = CloneVector2(payload.LookAngleInput),
                 BladeAngleInput = payload.BladeAngleInput,
                 TrackInput = payload.TrackInput,
-                LookInput = payload.LookInput
+                LookInput = payload.LookInput,
+                MoveInput = CloneVector2(payload.MoveInput)
             };
         }
 
@@ -2245,6 +2272,10 @@ namespace PuckReplayMod
                     return ReadMarker(reader);
                 case EventGoalScored:
                     return ReadGoalScored(reader);
+                case EventStickPuckContact:
+                    return ReadPuckContact(reader);
+                case EventPuckCarrier:
+                    return ReadPuckCarrier(reader);
                 default:
                     throw new InvalidDataException("Unknown binary event kind: " + eventKind + ".");
             }
@@ -2286,6 +2317,10 @@ namespace PuckReplayMod
                     return EventMarker;
                 case "GoalScored":
                     return EventGoalScored;
+                case "StickPuckContact":
+                    return EventStickPuckContact;
+                case "PuckCarrier":
+                    return EventPuckCarrier;
                 default:
                     throw new InvalidDataException("Replay event type is not supported by the binary format: " + (type ?? "<null>") + ".");
             }
@@ -2327,6 +2362,10 @@ namespace PuckReplayMod
                     return "Marker";
                 case EventGoalScored:
                     return "GoalScored";
+                case EventStickPuckContact:
+                    return "StickPuckContact";
+                case EventPuckCarrier:
+                    return "PuckCarrier";
                 default:
                     throw new InvalidDataException("Unknown binary event kind: " + eventKind + ".");
             }
@@ -2365,7 +2404,7 @@ namespace PuckReplayMod
             payload.PlayerBodies = ReadBodyLifecycleList(reader, containerVersion);
             payload.Pucks = ReadPuckSnapshotList(reader, containerVersion);
             payload.Sticks = ReadStickSnapshotList(reader, containerVersion);
-            payload.PlayerInputs = containerVersion >= 2 ? ReadPlayerInputList(reader) : new List<PlayerInputPayload>();
+            payload.PlayerInputs = containerVersion >= 2 ? ReadPlayerInputList(reader, containerVersion) : new List<PlayerInputPayload>();
             return payload;
         }
 
@@ -2385,7 +2424,7 @@ namespace PuckReplayMod
                 PlayerBodies = ReadPlayerBodyTransformList(reader, containerVersion),
                 Sticks = ReadStickTransformList(reader, containerVersion),
                 Pucks = ReadPuckTransformList(reader, containerVersion),
-                PlayerInputs = containerVersion >= 2 ? ReadPlayerInputList(reader) : new List<PlayerInputPayload>()
+                PlayerInputs = containerVersion >= 2 ? ReadPlayerInputList(reader, containerVersion) : new List<PlayerInputPayload>()
             };
         }
 
@@ -2691,6 +2730,48 @@ namespace PuckReplayMod
             };
         }
 
+        private static void WritePuckContact(BinaryWriter writer, PuckContactPayload payload)
+        {
+            payload = payload ?? new PuckContactPayload();
+            writer.Write(payload.PuckNetworkObjectId);
+            writer.Write(payload.OwnerClientId);
+            writer.Write(payload.IsStick);
+            writer.Write(payload.IsEnter);
+            WriteVector3(writer, payload.ContactPoint);
+            WriteVector3(writer, payload.Impulse);
+            WriteVector3(writer, payload.RelativeVelocity);
+        }
+
+        private static PuckContactPayload ReadPuckContact(BinaryReader reader)
+        {
+            return new PuckContactPayload
+            {
+                PuckNetworkObjectId = reader.ReadUInt64(),
+                OwnerClientId = reader.ReadUInt64(),
+                IsStick = reader.ReadBoolean(),
+                IsEnter = reader.ReadBoolean(),
+                ContactPoint = ReadVector3(reader),
+                Impulse = ReadVector3(reader),
+                RelativeVelocity = ReadVector3(reader)
+            };
+        }
+
+        private static void WritePuckCarrier(BinaryWriter writer, PuckCarrierPayload payload)
+        {
+            payload = payload ?? new PuckCarrierPayload();
+            writer.Write(payload.PuckNetworkObjectId);
+            writer.Write(payload.OwnerClientId);
+        }
+
+        private static PuckCarrierPayload ReadPuckCarrier(BinaryReader reader)
+        {
+            return new PuckCarrierPayload
+            {
+                PuckNetworkObjectId = reader.ReadUInt64(),
+                OwnerClientId = reader.ReadUInt64()
+            };
+        }
+
         private static void WriteNullablePlayerSnapshot(BinaryWriter writer, PlayerSnapshotPayload payload)
         {
             writer.Write(payload != null);
@@ -2877,23 +2958,30 @@ namespace PuckReplayMod
                 writer.Write(payload.BladeAngleInput);
                 writer.Write(payload.TrackInput);
                 writer.Write(payload.LookInput);
+                WriteVector2(writer, payload.MoveInput);
             }
         }
 
-        private static List<PlayerInputPayload> ReadPlayerInputList(BinaryReader reader)
+        private static List<PlayerInputPayload> ReadPlayerInputList(BinaryReader reader, int containerVersion)
         {
             int count = ReadCount(reader);
             List<PlayerInputPayload> items = new List<PlayerInputPayload>(count);
             for (int i = 0; i < count; i++)
             {
-                items.Add(new PlayerInputPayload
+                PlayerInputPayload payload = new PlayerInputPayload
                 {
                     OwnerClientId = reader.ReadUInt64(),
                     LookAngleInput = ReadVector2(reader),
                     BladeAngleInput = reader.ReadSByte(),
                     TrackInput = reader.ReadBoolean(),
                     LookInput = reader.ReadBoolean()
-                });
+                };
+                if (containerVersion >= 9)
+                {
+                    payload.MoveInput = ReadVector2(reader);
+                }
+
+                items.Add(payload);
             }
 
             return items;

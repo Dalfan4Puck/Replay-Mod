@@ -1553,6 +1553,8 @@ namespace PuckReplayMod
             playerInput.TrackInput.ServerValue = input.TrackInput;
             playerInput.LookInput.ClientValue = input.LookInput;
             playerInput.LookInput.ServerValue = input.LookInput;
+            playerInput.MoveInput.ClientValue = input.MoveInput;
+            playerInput.MoveInput.ServerValue = input.MoveInput;
         }
 
         private void ApplyBodyMoves(Dictionary<ulong, ReplayBodyPoseFrame> moves)

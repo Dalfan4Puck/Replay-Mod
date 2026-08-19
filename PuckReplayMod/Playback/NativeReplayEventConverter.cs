@@ -523,7 +523,8 @@ namespace PuckReplayMod
                 LookAngleInput = ToVector2(input.LookAngleInput),
                 BladeAngleInput = input.BladeAngleInput,
                 TrackInput = input.TrackInput,
-                LookInput = input.LookInput
+                LookInput = input.LookInput,
+                MoveInput = ToVector2(input.MoveInput)
             });
         }
 
