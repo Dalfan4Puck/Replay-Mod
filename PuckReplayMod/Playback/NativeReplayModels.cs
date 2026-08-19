@@ -18,6 +18,15 @@ namespace PuckReplayMod
         public bool IsExtendedRight;
         public bool HasFallen;
         public bool HasBodyState = true;
+        public bool HasLegPads;
+        public byte LeftPadState;
+        public byte RightPadState;
+        public Vector3 LeftPadLocalPosition;
+        public Quaternion LeftPadLocalRotation;
+        public Vector3 RightPadLocalPosition;
+        public Quaternion RightPadLocalRotation;
+        public bool IsHybridLeft;
+        public bool IsHybridRight;
     }
 
     internal sealed class ReplayStickPoseFrame

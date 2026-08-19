@@ -1155,7 +1155,7 @@ namespace PuckReplayMod
         private static PlayerBodyTransformPayload BuildBodyTransform(PlayerBody playerBody)
         {
             ReplayCapturedPose pose = ReplayPoseCapture.Capture(playerBody.SynchronizedObject, playerBody.transform, playerBody.Rigidbody);
-            return new PlayerBodyTransformPayload
+            PlayerBodyTransformPayload payload = new PlayerBodyTransformPayload
             {
                 OwnerClientId = playerBody.OwnerClientId,
                 Position = Vector3Dto.From(pose.Position),
@@ -1171,6 +1171,8 @@ namespace PuckReplayMod
                 IsExtendedRight = playerBody.IsExtendedRight.Value,
                 HasFallen = playerBody.HasFallen.Value
             };
+            ReplayGoaliePadCapture.CaptureInto(playerBody, payload);
+            return payload;
         }
 
         private static StickTransformPayload BuildStickTransform(Stick stick)

@@ -161,6 +161,15 @@ namespace PuckReplayMod
         public bool IsExtendedLeft;
         public bool IsExtendedRight;
         public bool HasFallen;
+        public bool HasLegPads;
+        public byte LeftPadState;
+        public byte RightPadState;
+        public Vector3Dto LeftPadLocalPosition;
+        public QuaternionDto LeftPadLocalRotation;
+        public Vector3Dto RightPadLocalPosition;
+        public QuaternionDto RightPadLocalRotation;
+        public bool IsHybridLeft;
+        public bool IsHybridRight;
     }
 
     [Serializable]

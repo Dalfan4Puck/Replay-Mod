@@ -52,6 +52,15 @@ namespace PuckReplayMod
         private const ushort BodyDeltaHasFallen = 1 << 11;
         private const ushort BodyDeltaFullMaskV6 = BodyDeltaPosition | BodyDeltaRotation | BodyDeltaStamina | BodyDeltaSpeed | BodyDeltaIsSprinting | BodyDeltaIsSliding | BodyDeltaIsStopping | BodyDeltaIsExtendedLeft | BodyDeltaIsExtendedRight;
         private const ushort BodyDeltaFullMask = BodyDeltaFullMaskV6 | BodyDeltaLinearVelocity | BodyDeltaAngularVelocity | BodyDeltaHasFallen;
+        private const byte PadDeltaLeftState = 1 << 0;
+        private const byte PadDeltaRightState = 1 << 1;
+        private const byte PadDeltaLeftPosition = 1 << 2;
+        private const byte PadDeltaLeftRotation = 1 << 3;
+        private const byte PadDeltaRightPosition = 1 << 4;
+        private const byte PadDeltaRightRotation = 1 << 5;
+        private const byte PadDeltaHybridLeft = 1 << 6;
+        private const byte PadDeltaHybridRight = 1 << 7;
+        private const byte PadDeltaFullMask = PadDeltaLeftState | PadDeltaRightState | PadDeltaLeftPosition | PadDeltaLeftRotation | PadDeltaRightPosition | PadDeltaRightRotation | PadDeltaHybridLeft | PadDeltaHybridRight;
         private const byte SimpleTransformDeltaPosition = 1 << 0;
         private const byte SimpleTransformDeltaRotation = 1 << 1;
         private const byte SimpleTransformDeltaLinearVelocity = 1 << 2;
@@ -1131,6 +1140,7 @@ namespace PuckReplayMod
                     writer.Write(current.HasFallen);
                 }
 
+                WriteDeltaBodyPads(writer, previous, current);
                 state.PlayerBodies[current.OwnerClientId] = current;
             }
         }
@@ -1207,6 +1217,11 @@ namespace PuckReplayMod
                 if (containerVersion >= 7 && (mask & BodyDeltaHasFallen) != 0)
                 {
                     current.HasFallen = reader.ReadBoolean();
+                }
+
+                if (containerVersion >= 8)
+                {
+                    ReadDeltaBodyPads(reader, previous, current);
                 }
 
                 state.PlayerBodies[ownerClientId] = CloneBodyTransform(current);
@@ -1529,6 +1544,205 @@ namespace PuckReplayMod
             return mask;
         }
 
+        private static void WriteBodyPads(BinaryWriter writer, PlayerBodyTransformPayload payload)
+        {
+            payload = payload ?? new PlayerBodyTransformPayload();
+            writer.Write(payload.HasLegPads);
+            if (!payload.HasLegPads)
+            {
+                return;
+            }
+
+            writer.Write(payload.LeftPadState);
+            writer.Write(payload.RightPadState);
+            WriteVector3(writer, payload.LeftPadLocalPosition);
+            WriteQuaternion(writer, payload.LeftPadLocalRotation);
+            WriteVector3(writer, payload.RightPadLocalPosition);
+            WriteQuaternion(writer, payload.RightPadLocalRotation);
+            writer.Write(payload.IsHybridLeft);
+            writer.Write(payload.IsHybridRight);
+        }
+
+        private static void ReadBodyPads(BinaryReader reader, PlayerBodyTransformPayload payload)
+        {
+            payload.HasLegPads = reader.ReadBoolean();
+            if (!payload.HasLegPads)
+            {
+                return;
+            }
+
+            payload.LeftPadState = reader.ReadByte();
+            payload.RightPadState = reader.ReadByte();
+            payload.LeftPadLocalPosition = ReadVector3(reader);
+            payload.LeftPadLocalRotation = ReadQuaternion(reader);
+            payload.RightPadLocalPosition = ReadVector3(reader);
+            payload.RightPadLocalRotation = ReadQuaternion(reader);
+            payload.IsHybridLeft = reader.ReadBoolean();
+            payload.IsHybridRight = reader.ReadBoolean();
+        }
+
+        private static void WriteDeltaBodyPads(BinaryWriter writer, PlayerBodyTransformPayload previous, PlayerBodyTransformPayload current)
+        {
+            current = current ?? new PlayerBodyTransformPayload();
+            writer.Write(current.HasLegPads);
+            if (!current.HasLegPads)
+            {
+                return;
+            }
+
+            byte mask = GetPadDeltaMask(previous, current);
+            writer.Write(mask);
+            if ((mask & PadDeltaLeftState) != 0)
+            {
+                writer.Write(current.LeftPadState);
+            }
+
+            if ((mask & PadDeltaRightState) != 0)
+            {
+                writer.Write(current.RightPadState);
+            }
+
+            if ((mask & PadDeltaLeftPosition) != 0)
+            {
+                WriteVector3(writer, current.LeftPadLocalPosition);
+            }
+
+            if ((mask & PadDeltaLeftRotation) != 0)
+            {
+                WriteQuaternion(writer, current.LeftPadLocalRotation);
+            }
+
+            if ((mask & PadDeltaRightPosition) != 0)
+            {
+                WriteVector3(writer, current.RightPadLocalPosition);
+            }
+
+            if ((mask & PadDeltaRightRotation) != 0)
+            {
+                WriteQuaternion(writer, current.RightPadLocalRotation);
+            }
+
+            if ((mask & PadDeltaHybridLeft) != 0)
+            {
+                writer.Write(current.IsHybridLeft);
+            }
+
+            if ((mask & PadDeltaHybridRight) != 0)
+            {
+                writer.Write(current.IsHybridRight);
+            }
+        }
+
+        private static void ReadDeltaBodyPads(BinaryReader reader, PlayerBodyTransformPayload previous, PlayerBodyTransformPayload current)
+        {
+            current.HasLegPads = reader.ReadBoolean();
+            if (!current.HasLegPads)
+            {
+                current.LeftPadState = 0;
+                current.RightPadState = 0;
+                current.IsHybridLeft = false;
+                current.IsHybridRight = false;
+                return;
+            }
+
+            byte mask = reader.ReadByte();
+            if ((previous == null || !previous.HasLegPads) && (mask & PadDeltaFullMask) != PadDeltaFullMask)
+            {
+                throw new InvalidDataException("Replay delta chunk is missing a goalie pad baseline.");
+            }
+
+            if ((mask & PadDeltaLeftState) != 0)
+            {
+                current.LeftPadState = reader.ReadByte();
+            }
+
+            if ((mask & PadDeltaRightState) != 0)
+            {
+                current.RightPadState = reader.ReadByte();
+            }
+
+            if ((mask & PadDeltaLeftPosition) != 0)
+            {
+                current.LeftPadLocalPosition = ReadVector3(reader);
+            }
+
+            if ((mask & PadDeltaLeftRotation) != 0)
+            {
+                current.LeftPadLocalRotation = ReadQuaternion(reader);
+            }
+
+            if ((mask & PadDeltaRightPosition) != 0)
+            {
+                current.RightPadLocalPosition = ReadVector3(reader);
+            }
+
+            if ((mask & PadDeltaRightRotation) != 0)
+            {
+                current.RightPadLocalRotation = ReadQuaternion(reader);
+            }
+
+            if ((mask & PadDeltaHybridLeft) != 0)
+            {
+                current.IsHybridLeft = reader.ReadBoolean();
+            }
+
+            if ((mask & PadDeltaHybridRight) != 0)
+            {
+                current.IsHybridRight = reader.ReadBoolean();
+            }
+        }
+
+        private static byte GetPadDeltaMask(PlayerBodyTransformPayload previous, PlayerBodyTransformPayload current)
+        {
+            if (previous == null || !previous.HasLegPads)
+            {
+                return PadDeltaFullMask;
+            }
+
+            byte mask = 0;
+            if (previous.LeftPadState != current.LeftPadState)
+            {
+                mask |= PadDeltaLeftState;
+            }
+
+            if (previous.RightPadState != current.RightPadState)
+            {
+                mask |= PadDeltaRightState;
+            }
+
+            if (!Vector3Equals(previous.LeftPadLocalPosition, current.LeftPadLocalPosition))
+            {
+                mask |= PadDeltaLeftPosition;
+            }
+
+            if (!QuaternionEquals(previous.LeftPadLocalRotation, current.LeftPadLocalRotation))
+            {
+                mask |= PadDeltaLeftRotation;
+            }
+
+            if (!Vector3Equals(previous.RightPadLocalPosition, current.RightPadLocalPosition))
+            {
+                mask |= PadDeltaRightPosition;
+            }
+
+            if (!QuaternionEquals(previous.RightPadLocalRotation, current.RightPadLocalRotation))
+            {
+                mask |= PadDeltaRightRotation;
+            }
+
+            if (previous.IsHybridLeft != current.IsHybridLeft)
+            {
+                mask |= PadDeltaHybridLeft;
+            }
+
+            if (previous.IsHybridRight != current.IsHybridRight)
+            {
+                mask |= PadDeltaHybridRight;
+            }
+
+            return mask;
+        }
+
         private static byte GetStickDeltaMask(StickTransformPayload previous, StickTransformPayload current)
         {
             if (previous == null)
@@ -1715,7 +1929,16 @@ namespace PuckReplayMod
                 IsStopping = payload.IsStopping,
                 IsExtendedLeft = payload.IsExtendedLeft,
                 IsExtendedRight = payload.IsExtendedRight,
-                HasFallen = payload.HasFallen
+                HasFallen = payload.HasFallen,
+                HasLegPads = payload.HasLegPads,
+                LeftPadState = payload.LeftPadState,
+                RightPadState = payload.RightPadState,
+                LeftPadLocalPosition = CloneVector3(payload.LeftPadLocalPosition),
+                LeftPadLocalRotation = CloneQuaternion(payload.LeftPadLocalRotation),
+                RightPadLocalPosition = CloneVector3(payload.RightPadLocalPosition),
+                RightPadLocalRotation = CloneQuaternion(payload.RightPadLocalRotation),
+                IsHybridLeft = payload.IsHybridLeft,
+                IsHybridRight = payload.IsHybridRight
             };
         }
 
@@ -2506,6 +2729,7 @@ namespace PuckReplayMod
                 writer.Write(payload.IsExtendedLeft);
                 writer.Write(payload.IsExtendedRight);
                 writer.Write(payload.HasFallen);
+                WriteBodyPads(writer, payload);
             }
         }
 
@@ -2538,6 +2762,11 @@ namespace PuckReplayMod
                 if (containerVersion >= 7)
                 {
                     payload.HasFallen = reader.ReadBoolean();
+                }
+
+                if (containerVersion >= 8)
+                {
+                    ReadBodyPads(reader, payload);
                 }
 
                 items.Add(payload);

@@ -214,6 +214,7 @@ namespace PuckReplayMod
                 binding.SynchronizedObject.SetDrivenPose(InterpolatePose(fromPose, toPose, interpolation));
             }
 
+            this.ApplyInterpolatedPadPoses(fromTick, toTick, interpolation);
             return true;
         }
 
@@ -318,7 +319,19 @@ namespace PuckReplayMod
                     IsExtendedRight = move.IsExtendedRight
                 });
             }
-            tracks.ExtendedState.Append(tick, new ExtendedBodyState { HasFallen = move.HasFallen });
+            tracks.ExtendedState.Append(tick, new ExtendedBodyState
+            {
+                HasFallen = move.HasFallen,
+                HasLegPads = move.HasLegPads,
+                LeftPadState = move.LeftPadState,
+                RightPadState = move.RightPadState,
+                LeftPadLocalPosition = move.LeftPadLocalPosition,
+                LeftPadLocalRotation = move.LeftPadLocalRotation,
+                RightPadLocalPosition = move.RightPadLocalPosition,
+                RightPadLocalRotation = move.RightPadLocalRotation,
+                IsHybridLeft = move.IsHybridLeft,
+                IsHybridRight = move.IsHybridRight
+            });
         }
 
         private void AppendStickMove(int tick, ReplayStickPoseFrame move)
@@ -379,7 +392,16 @@ namespace PuckReplayMod
                 ExtendedBodyState state;
                 if (tracks.ExtendedState.TryGetAtOrBefore(tick, out state))
                 {
-                    player.PlayerBody.HasFallen.Value = state.HasFallen;
+                    ReplayGoaliePadCapture.ApplyFromExtended(
+                        player,
+                        state.HasFallen,
+                        state.HasLegPads,
+                        state.LeftPadState,
+                        state.RightPadState,
+                        state.LeftPadLocalPosition,
+                        state.LeftPadLocalRotation,
+                        state.RightPadLocalPosition,
+                        state.RightPadLocalRotation);
                 }
 
                 ReplayPlayerInputSample input;
@@ -394,6 +416,53 @@ namespace PuckReplayMod
                     player.PlayerInput.LookInput.ClientValue = input.LookInput;
                     player.PlayerInput.LookInput.ServerValue = input.LookInput;
                 }
+            }
+        }
+
+        private void ApplyInterpolatedPadPoses(int fromTick, int toTick, float interpolation)
+        {
+            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            if (playerManager == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < this.allBodyTracks.Count; i++)
+            {
+                BodyTracks tracks = this.allBodyTracks[i];
+                if (fromTick < tracks.StartTick || fromTick > tracks.EndTick)
+                {
+                    continue;
+                }
+
+                ExtendedBodyState fromState;
+                if (!tracks.ExtendedState.TryGetAtOrBefore(fromTick, out fromState) || !fromState.HasLegPads)
+                {
+                    continue;
+                }
+
+                Player player = playerManager.GetReplayPlayerByClientId(tracks.OwnerClientId);
+                if (player == null)
+                {
+                    continue;
+                }
+
+                ExtendedBodyState toState;
+                if (!tracks.ExtendedState.TryGetAtOrBefore(toTick, out toState) || !toState.HasLegPads)
+                {
+                    toState = fromState;
+                }
+
+                ReplayGoaliePadCapture.ApplyFromExtended(
+                    player,
+                    interpolation < 0.5f ? fromState.HasFallen : toState.HasFallen,
+                    true,
+                    interpolation < 0.5f ? fromState.LeftPadState : toState.LeftPadState,
+                    interpolation < 0.5f ? fromState.RightPadState : toState.RightPadState,
+                    Vector3.Lerp(fromState.LeftPadLocalPosition, toState.LeftPadLocalPosition, interpolation),
+                    Quaternion.Slerp(fromState.LeftPadLocalRotation, toState.LeftPadLocalRotation, interpolation),
+                    Vector3.Lerp(fromState.RightPadLocalPosition, toState.RightPadLocalPosition, interpolation),
+                    Quaternion.Slerp(fromState.RightPadLocalRotation, toState.RightPadLocalRotation, interpolation));
             }
         }
 
@@ -493,6 +562,15 @@ namespace PuckReplayMod
         private struct ExtendedBodyState
         {
             public bool HasFallen;
+            public bool HasLegPads;
+            public byte LeftPadState;
+            public byte RightPadState;
+            public Vector3 LeftPadLocalPosition;
+            public Quaternion LeftPadLocalRotation;
+            public Vector3 RightPadLocalPosition;
+            public Quaternion RightPadLocalRotation;
+            public bool IsHybridLeft;
+            public bool IsHybridRight;
         }
     }
 }

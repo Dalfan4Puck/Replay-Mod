@@ -580,6 +580,17 @@ namespace PuckReplayMod
         }
     }
 
+    [HarmonyPatch(typeof(PlayerLegPad), "Update")]
+    public static class PlayerLegPadUpdateDuringReplayPatch
+    {
+        [HarmonyPostfix]
+        [HarmonyPriority(int.MinValue)]
+        public static void Postfix(PlayerLegPad __instance)
+        {
+            ReplayGoaliePadCapture.TryOverrideUpdate(__instance);
+        }
+    }
+
     [HarmonyPatch(typeof(Puck), "FixedUpdate")]
     public static class PuckFixedUpdateDuringPausedReplayPatch
     {
