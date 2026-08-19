@@ -74,8 +74,8 @@ namespace PuckReplayMod
         private const byte InputDeltaTrackInput = 1 << 2;
         private const byte InputDeltaLookInput = 1 << 3;
         private const byte InputDeltaMoveInput = 1 << 4;
-        private const byte InputDeltaFullMaskV8 = InputDeltaLookAngle | InputDeltaBladeAngle | InputDeltaTrackInput | InputDeltaLookInput;
-        private const byte InputDeltaFullMask = InputDeltaFullMaskV8 | InputDeltaMoveInput;
+        private const byte InputDeltaFullMaskV7 = InputDeltaLookAngle | InputDeltaBladeAngle | InputDeltaTrackInput | InputDeltaLookInput;
+        private const byte InputDeltaFullMask = InputDeltaFullMaskV7 | InputDeltaMoveInput;
         private static readonly uint[] Crc32Table = CreateCrc32Table();
 
         public static bool IsBinaryReplay(string filePath)
@@ -1452,7 +1452,7 @@ namespace PuckReplayMod
         {
             int count = ReadCount(reader);
             List<PlayerInputPayload> items = new List<PlayerInputPayload>(count);
-            byte fullMask = containerVersion >= 9 ? InputDeltaFullMask : InputDeltaFullMaskV8;
+            byte fullMask = containerVersion >= 8 ? InputDeltaFullMask : InputDeltaFullMaskV7;
             for (int i = 0; i < count; i++)
             {
                 ulong ownerClientId = reader.ReadUInt64();
@@ -1482,7 +1482,7 @@ namespace PuckReplayMod
                     current.LookInput = reader.ReadBoolean();
                 }
 
-                if (containerVersion >= 9 && (mask & InputDeltaMoveInput) != 0)
+                if (containerVersion >= 8 && (mask & InputDeltaMoveInput) != 0)
                 {
                     current.MoveInput = ReadVector2(reader);
                 }
@@ -2976,7 +2976,7 @@ namespace PuckReplayMod
                     TrackInput = reader.ReadBoolean(),
                     LookInput = reader.ReadBoolean()
                 };
-                if (containerVersion >= 9)
+                if (containerVersion >= 8)
                 {
                     payload.MoveInput = ReadVector2(reader);
                 }
