@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
+using System.Threading.Tasks;
 using DG.Tweening;
+using HarmonyLib;
 using Unity.Netcode;
 using UnityEngine;
 
@@ -10,24 +13,30 @@ namespace PuckReplayMod
     {
         private const ulong ReplayOwnerClientIdOffset = 1337UL;
         private const int MaxFastForwardSeekTicks = 3000;
-        private const int LazyLoadAheadSeconds = 30;
-        private const int LazyLoadWindowSeconds = 120;
+        private const int LazyLoadAheadSeconds = 20;
+        private const int LazyLoadWindowSeconds = 45;
         internal static readonly Vector3 ReplaySpectatorSpawnPosition = new Vector3(0f, 6f, 0f);
         internal static readonly Quaternion ReplaySpectatorSpawnRotation = Quaternion.Euler(22f, 0f, 0f);
 
-        private readonly NativeReplayEventConverter converter = new NativeReplayEventConverter();
+        private static readonly FieldInfo PlayerBodyIceAudioField = AccessTools.Field(typeof(PlayerBody), "iceAudioSource");
+        private static readonly FieldInfo PlayerBodyWindAudioField = AccessTools.Field(typeof(PlayerBody), "windAudioSource");
+        private static readonly FieldInfo PuckWindAudioField = AccessTools.Field(typeof(Puck), "windAudioSource");
+
         private readonly Puck1235ReplayAdapter nativeAdapter = new Puck1235ReplayAdapter();
         private readonly ReplayModSettings settings;
         private readonly ReplayGameStatePlaybackService gameStatePlayback;
         private readonly ToasterReskinCompatibility toasterReskinCompatibility = new ToasterReskinCompatibility();
         private readonly List<CameraTargetTimelineEvent> cameraTargetTimeline = new List<CameraTargetTimelineEvent>();
 
-        private ReplayPlayer replayPlayer;
+        private NativeReplayEventConverter converter = new NativeReplayEventConverter();
+        private ReplayPlayback replayPlayer;
         private ReplaySessionData currentSession;
         private string currentFilePath;
         private ReplayChunkedFileIndex currentChunkedIndex;
         private bool isLazyChunkPlayback;
         private int lazyLoadedThroughTick;
+        // Keyframe+chunk-range session from the most recent BuildKeyframeEventMapFromChunks.
+        private ReplaySessionData lastKeyframeRangeSession;
         private SortedList<int, List<ValueTuple<string, object>>> fullEventMap;
         private SortedList<int, List<ValueTuple<string, object>>> currentEventMap;
         private int currentTickRate = 30;
@@ -44,6 +53,9 @@ namespace PuckReplayMod
         private ulong? firstPersonCameraSmoothingTargetClientId;
         private Quaternion firstPersonCameraSmoothedRotation = Quaternion.identity;
         private float nextSlowMotionInterpolationDebugRealtime;
+        private Task<ReplaySessionData> pendingLazyChunkTask;
+        private int pendingLazyChunkStartTick;
+        private int pendingLazyChunkTargetTick;
 
         public NativeReplayPlaybackService(ReplayModSettings settings)
         {
@@ -95,8 +107,8 @@ namespace PuckReplayMod
                     NetworkManager.Singleton.IsHost &&
                     NetworkManager.Singleton.ConnectedClientsList != null &&
                     NetworkManager.Singleton.ConnectedClientsList.Count <= 1 &&
-                    MonoBehaviourSingleton<ReplayManager>.Instance != null &&
-                    MonoBehaviourSingleton<ReplayManager>.Instance.ReplayPlayer != null;
+                    PuckRefs.Find<ReplayManager>() != null &&
+                    PuckRefs.Find<ReplayManager>().ReplayPlayback != null;
             }
         }
 
@@ -107,7 +119,7 @@ namespace PuckReplayMod
                 return NetworkManager.Singleton != null &&
                     !NetworkManager.Singleton.IsClient &&
                     !NetworkManager.Singleton.IsServer &&
-                    NetworkBehaviourSingleton<ServerManager>.Instance != null;
+                    PuckRefs.Find<ServerManager>() != null;
             }
         }
 
@@ -120,7 +132,7 @@ namespace PuckReplayMod
 
             this.replaySpectatorCameraAdjusted = false;
             ReplayModLog.Info("Starting local practice session for native replay playback.");
-            EventManager.TriggerEvent("Event_OnPlayClickPractice", null);
+            LegacyEvents.Trigger("Event_OnPlayClickPractice", null);
             return true;
         }
 
@@ -141,9 +153,9 @@ namespace PuckReplayMod
                 return "local host has connected clients";
             }
 
-            if (MonoBehaviourSingleton<ReplayManager>.Instance == null || MonoBehaviourSingleton<ReplayManager>.Instance.ReplayPlayer == null)
+            if (PuckRefs.Find<ReplayManager>() == null || PuckRefs.Find<ReplayManager>().ReplayPlayback == null)
             {
-                return "native ReplayPlayer is unavailable";
+                return "native ReplayPlayback is unavailable";
             }
 
             if (!Puck1235ReplayAdapter.IsCompatible)
@@ -154,28 +166,63 @@ namespace PuckReplayMod
             return "unknown";
         }
 
-        public bool TryPlay(ReplaySessionData session, string filePath)
+        public bool TryPlay(
+            ReplaySessionData session,
+            string filePath,
+            SortedList<int, List<ValueTuple<string, object>>> preconvertedEventMap = null,
+            ReplayChunkedFileIndex preloadedChunkedIndex = null,
+            NativeReplayEventConverter preloadedConverter = null)
         {
             if (!this.CanPlay)
             {
                 return false;
             }
 
-            ReplayManager replayManager = MonoBehaviourSingleton<ReplayManager>.Instance;
-            this.replayPlayer = replayManager.ReplayPlayer;
-            SortedList<int, List<ValueTuple<string, object>>> eventMap = this.converter.Convert(session);
+            ReplayManager replayManager = PuckRefs.Find<ReplayManager>();
+            this.replayPlayer = replayManager.ReplayPlayback;
+
+            SortedList<int, List<ValueTuple<string, object>>> eventMap;
+            if (preconvertedEventMap != null && preconvertedEventMap.Count > 0 && preloadedConverter != null)
+            {
+                // Keep the same converter that built the map so ConvertAdditional spawn
+                // tracking stays consistent (otherwise lazy chunks re-spawn every skater).
+                this.converter = preloadedConverter;
+                eventMap = preconvertedEventMap;
+            }
+            else if (preconvertedEventMap != null && preconvertedEventMap.Count > 0)
+            {
+                eventMap = preconvertedEventMap;
+                this.converter.HydrateStateFromSession(session);
+            }
+            else
+            {
+                eventMap = this.converter.Convert(session);
+            }
+
             if (eventMap.Count == 0)
             {
                 throw new InvalidOperationException("Replay has no native events to play.");
             }
 
+            this.CancelPendingLazyChunkLoad();
             this.currentSession = session;
-            this.currentChunkedIndex = this.TryLoadChunkedIndex(filePath);
+            this.currentChunkedIndex = preloadedChunkedIndex ?? this.TryLoadChunkedIndex(filePath);
             this.isLazyChunkPlayback = session != null && session.IsLazyChunkRange && this.currentChunkedIndex != null;
             this.lazyLoadedThroughTick = this.isLazyChunkPlayback ? Math.Max(0, session.LazyLoadedThroughTick) : this.GetSessionTotalTicks(session);
             this.fullEventMap = eventMap;
             this.currentEventMap = eventMap;
             this.currentTickRate = session != null && session.Header != null ? Math.Max(1, session.Header.TickRate) : 30;
+            int containerVersion = 0;
+            if (this.currentChunkedIndex != null && this.currentChunkedIndex.ContainerVersion > 0)
+            {
+                containerVersion = this.currentChunkedIndex.ContainerVersion;
+            }
+            else if (session != null && session.ContainerVersion > 0)
+            {
+                containerVersion = session.ContainerVersion;
+            }
+
+            ReplayGoaliePadCapture.SetPlaybackContainerVersion(containerVersion);
             this.BuildCameraTargetRoster(session);
             this.EnsureCameraTarget();
 
@@ -290,10 +337,10 @@ namespace PuckReplayMod
                 labelsByClientId[playerSnapshot.OwnerClientId] = FormatCameraTargetLabel(playerSnapshot);
             }
 
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
             if (playerManager != null)
             {
-                foreach (Player player in playerManager.GetReplayPlayers())
+                foreach (Player player in PlayerRegistry.GetReplayPlayers())
                 {
                     if (player == null)
                     {
@@ -391,7 +438,7 @@ namespace PuckReplayMod
             int minTick = this.GetPlayableMinTick();
             int maxTick = this.GetPlayableMaxTick();
             targetTick = Mathf.Clamp(targetTick, minTick, maxTick);
-            if (this.TrySeekForwardWithoutRestart(targetTick, wasPaused, speed, maxTick))
+            if (this.TrySeekWithoutRestart(targetTick, wasPaused, speed, maxTick))
             {
                 return true;
             }
@@ -401,7 +448,7 @@ namespace PuckReplayMod
                 return true;
             }
 
-            this.EnsureLazyEventsLoadedThrough(maxTick);
+            this.EnsurePlaybackEventsCoverTick(targetTick);
             this.RestoreFirstPersonTargetRenderers();
             if (this.replayPlayer.IsReplaying)
             {
@@ -424,6 +471,12 @@ namespace PuckReplayMod
             ReplayPlaybackRuntime.RunImmediateThrough(this.replayPlayer, targetTick);
             this.ApplyLatestTransformsThrough(targetTick);
             ReplayPlaybackRuntime.SetPaused(targetTick >= maxTick || wasPaused);
+            this.lazyLoadedThroughTick = Math.Max(this.lazyLoadedThroughTick, targetTick);
+            if (this.currentSession != null)
+            {
+                this.currentSession.LazyLoadedThroughTick = this.lazyLoadedThroughTick;
+            }
+
             this.gameStatePlayback.ApplyThrough(this.CurrentTick);
             ReplayGameStatePlaybackService.EnsureReplayObjectsOnMinimap();
             this.toasterReskinCompatibility.RequestApply();
@@ -444,12 +497,13 @@ namespace PuckReplayMod
                 return false;
             }
 
-            SortedList<int, List<ValueTuple<string, object>>> keyframeEventMap = this.BuildKeyframeEventMap(keyframe, maxTick);
+            SortedList<int, List<ValueTuple<string, object>>> keyframeEventMap = this.BuildKeyframeEventMap(keyframe, targetTick);
             if (keyframeEventMap == null || keyframeEventMap.Count == 0)
             {
                 return false;
             }
 
+            this.CancelPendingLazyChunkLoad();
             this.RestoreFirstPersonTargetRenderers();
             if (this.replayPlayer.IsReplaying)
             {
@@ -457,6 +511,7 @@ namespace PuckReplayMod
             }
 
             this.currentEventMap = keyframeEventMap;
+            this.fullEventMap = keyframeEventMap;
             this.PrepareSceneForReplay();
             this.nativeAdapter.Build(this.currentEventMap, maxTick);
             this.nativeAdapter.Start(this.replayPlayer, targetTick);
@@ -472,6 +527,25 @@ namespace PuckReplayMod
             ReplayPlaybackRuntime.RunImmediateThrough(this.replayPlayer, targetTick, Math.Max(1, targetTick - keyframe.Tick + 2));
             this.ApplyLatestTransformsThrough(targetTick);
             ReplayPlaybackRuntime.SetPaused(targetTick >= maxTick || wasPaused);
+
+            // When the range came from chunks, the game-state service never saw those events
+            // (GameState clock/score, ScoreboardSnapshot roles, body spawns). Hand it the same
+            // keyframe+range session and make it the loaded window, otherwise the clock and
+            // roles stay frozen at the previous window until a later chunk happens to load.
+            ReplaySessionData keyframeRangeSession = this.lastKeyframeRangeSession;
+            this.lastKeyframeRangeSession = null;
+            if (keyframeRangeSession != null && keyframeRangeSession.Events != null && this.currentSession != null)
+            {
+                this.currentSession.Events = new List<ReplayEventDto>(keyframeRangeSession.Events);
+                this.gameStatePlayback.ReplaceEvents(keyframeRangeSession);
+            }
+
+            // Keyframe seeks replace the playable event map with keyframe→target only.
+            // Reset the lazy cursor to target (not Math.Max) so playback can load chunks
+            // past the seek point again. Leaving the old high cursor made scrubbing stall
+            // or re-apply stale state.
+            this.ResetLazyLoadCursor(targetTick);
+
             this.gameStatePlayback.ApplyThrough(this.CurrentTick);
             ReplayGameStatePlaybackService.EnsureReplayObjectsOnMinimap();
             this.toasterReskinCompatibility.RequestApply();
@@ -505,7 +579,8 @@ namespace PuckReplayMod
             ReplaySessionData partialSession = new ReplaySessionData
             {
                 Header = this.currentSession.Header,
-                Events = new List<ReplayEventDto>()
+                Events = new List<ReplayEventDto>(),
+                ContainerVersion = this.currentSession.ContainerVersion
             };
             partialSession.Events.Add(new ReplayEventDto
             {
@@ -547,6 +622,8 @@ namespace PuckReplayMod
                 return;
             }
 
+            this.TryConsumePendingLazyChunkLoad();
+
             int totalTicks = this.GetSessionTotalTicks(this.currentSession);
             if (this.lazyLoadedThroughTick >= totalTicks)
             {
@@ -560,7 +637,7 @@ namespace PuckReplayMod
             }
 
             int desiredEndTick = Math.Min(totalTicks, this.lazyLoadedThroughTick + Math.Max(1, this.currentTickRate * LazyLoadWindowSeconds));
-            this.EnsureLazyEventsLoadedThrough(desiredEndTick);
+            this.BeginLazyChunkLoad(desiredEndTick);
         }
 
         private void EnsureLazyEventsLoadedThrough(int targetTick)
@@ -574,37 +651,190 @@ namespace PuckReplayMod
             targetTick = Mathf.Clamp(targetTick, 0, totalTicks);
             if (targetTick <= this.lazyLoadedThroughTick)
             {
+                this.TryConsumePendingLazyChunkLoad();
+                return;
+            }
+
+            // Seek path: wait briefly for any in-flight prefetch, then load synchronously.
+            this.WaitForPendingLazyChunkLoad(0.35f);
+            this.TryConsumePendingLazyChunkLoad();
+            if (targetTick <= this.lazyLoadedThroughTick)
+            {
+                return;
+            }
+
+            this.LoadLazyChunkRangeSync(this.lazyLoadedThroughTick + 1, targetTick);
+        }
+
+        private void BeginLazyChunkLoad(int targetTick)
+        {
+            if (this.pendingLazyChunkTask != null)
+            {
+                return;
+            }
+
+            int totalTicks = this.GetSessionTotalTicks(this.currentSession);
+            targetTick = Mathf.Clamp(targetTick, 0, totalTicks);
+            if (targetTick <= this.lazyLoadedThroughTick || string.IsNullOrEmpty(this.currentFilePath) || this.currentChunkedIndex == null)
+            {
                 return;
             }
 
             int startTick = this.lazyLoadedThroughTick + 1;
+            string filePath = this.currentFilePath;
+            ReplayChunkedFileIndex index = this.currentChunkedIndex;
+            this.pendingLazyChunkStartTick = startTick;
+            this.pendingLazyChunkTargetTick = targetTick;
+            this.pendingLazyChunkTask = Task.Run(delegate
+            {
+                return ReplayBinarySerializer.LoadChunkRange(filePath, index, startTick, targetTick);
+            });
+        }
+
+        private void TryConsumePendingLazyChunkLoad()
+        {
+            if (this.pendingLazyChunkTask == null)
+            {
+                return;
+            }
+
+            if (!this.pendingLazyChunkTask.IsCompleted)
+            {
+                return;
+            }
+
+            Task<ReplaySessionData> task = this.pendingLazyChunkTask;
+            int startTick = this.pendingLazyChunkStartTick;
+            int targetTick = this.pendingLazyChunkTargetTick;
+            this.pendingLazyChunkTask = null;
+            this.pendingLazyChunkStartTick = 0;
+            this.pendingLazyChunkTargetTick = 0;
+
+            if (task.IsFaulted)
+            {
+                Exception exception = task.Exception != null ? task.Exception.GetBaseException() : null;
+                ReplayModLog.Warning("Lazy replay chunk load failed: " + (exception != null ? exception.Message : "unknown"));
+                return;
+            }
+
+            // Drop stale results if a seek already advanced past this window.
+            if (targetTick <= this.lazyLoadedThroughTick || startTick > this.lazyLoadedThroughTick + 1)
+            {
+                return;
+            }
+
+            this.ApplyLazyChunkSession(task.Result, targetTick);
+        }
+
+        private void WaitForPendingLazyChunkLoad(float timeoutSeconds)
+        {
+            if (this.pendingLazyChunkTask == null)
+            {
+                return;
+            }
+
             try
             {
-                ReplaySessionData rangeSession = ReplayBinarySerializer.LoadChunkRange(this.currentFilePath, this.currentChunkedIndex, startTick, targetTick);
-                if (rangeSession == null || rangeSession.Events == null || rangeSession.Events.Count == 0)
-                {
-                    this.lazyLoadedThroughTick = targetTick;
-                    this.currentSession.LazyLoadedThroughTick = this.lazyLoadedThroughTick;
-                    return;
-                }
+                this.pendingLazyChunkTask.Wait(TimeSpan.FromSeconds(Math.Max(0.05f, timeoutSeconds)));
+            }
+            catch
+            {
+            }
+        }
 
-                SortedList<int, List<ValueTuple<string, object>>> additionalEventMap = this.converter.ConvertAdditional(rangeSession);
-                this.MergeEventMap(this.currentEventMap, additionalEventMap);
-                this.MergeEventMap(this.fullEventMap, additionalEventMap);
-                this.nativeAdapter.Append(additionalEventMap, this.GetSessionTotalTicks(this.currentSession));
-
-                this.AddLazyEventsToLoadedSession(rangeSession.Events, targetTick);
-                if (this.settings != null && this.settings.EnableDebugProfiling)
-                {
-                    ReplayModLog.Info(
-                        "Lazy-loaded replay chunks: start=" + startTick +
-                        ", end=" + targetTick +
-                        ", events=" + rangeSession.Events.Count + ".");
-                }
+        private void LoadLazyChunkRangeSync(int startTick, int targetTick)
+        {
+            try
+            {
+                ReplaySessionData rangeSession = ReplayBinarySerializer.LoadChunkRange(
+                    this.currentFilePath,
+                    this.currentChunkedIndex,
+                    startTick,
+                    targetTick);
+                this.ApplyLazyChunkSession(rangeSession, targetTick);
             }
             catch (Exception exception)
             {
                 ReplayModLog.Warning("Lazy replay chunk load failed: " + exception.Message);
+            }
+        }
+
+        private void ApplyLazyChunkSession(ReplaySessionData rangeSession, int targetTick)
+        {
+            if (rangeSession == null || rangeSession.Events == null || rangeSession.Events.Count == 0)
+            {
+                this.lazyLoadedThroughTick = Math.Max(this.lazyLoadedThroughTick, targetTick);
+                if (this.currentSession != null)
+                {
+                    this.currentSession.LazyLoadedThroughTick = this.lazyLoadedThroughTick;
+                }
+
+                return;
+            }
+
+            SortedList<int, List<ValueTuple<string, object>>> additionalEventMap = this.converter.ConvertAdditional(rangeSession);
+            this.MergeEventMap(this.currentEventMap, additionalEventMap);
+            if (!object.ReferenceEquals(this.currentEventMap, this.fullEventMap))
+            {
+                this.MergeEventMap(this.fullEventMap, additionalEventMap);
+            }
+
+            this.nativeAdapter.Append(additionalEventMap, this.GetSessionTotalTicks(this.currentSession));
+            this.AddLazyEventsToLoadedSession(rangeSession.Events, targetTick);
+
+            if (this.settings != null && this.settings.EnableDebugProfiling)
+            {
+                ReplayModLog.Info(
+                    "Lazy-loaded replay chunks: end=" + targetTick +
+                    ", events=" + rangeSession.Events.Count + ".");
+            }
+        }
+
+        private void CancelPendingLazyChunkLoad()
+        {
+            this.pendingLazyChunkTask = null;
+            this.pendingLazyChunkStartTick = 0;
+            this.pendingLazyChunkTargetTick = 0;
+        }
+
+        /// <summary>
+        /// After a keyframe rebuild the native map only covers keyframe→target.
+        /// Pin the lazy cursor there and drop later session events so the next
+        /// chunk load can re-append without duplicating.
+        /// </summary>
+        private void ResetLazyLoadCursor(int loadedThroughTick)
+        {
+            this.CancelPendingLazyChunkLoad();
+            this.lazyLoadedThroughTick = Math.Max(0, loadedThroughTick);
+            if (this.currentSession == null)
+            {
+                return;
+            }
+
+            this.currentSession.LazyLoadedThroughTick = this.lazyLoadedThroughTick;
+            if (this.currentSession.Events == null || this.currentSession.Events.Count == 0)
+            {
+                return;
+            }
+
+            int keepCount = 0;
+            for (int i = 0; i < this.currentSession.Events.Count; i++)
+            {
+                ReplayEventDto replayEvent = this.currentSession.Events[i];
+                if (replayEvent != null && replayEvent.Tick <= this.lazyLoadedThroughTick)
+                {
+                    if (keepCount != i)
+                    {
+                        this.currentSession.Events[keepCount] = replayEvent;
+                    }
+
+                    keepCount++;
+                }
+            }
+
+            if (keepCount < this.currentSession.Events.Count)
+            {
+                this.currentSession.Events.RemoveRange(keepCount, this.currentSession.Events.Count - keepCount);
             }
         }
 
@@ -700,13 +930,14 @@ namespace PuckReplayMod
 
             try
             {
-                this.EnsureLazyEventsLoadedThrough(maxTick);
+                // Load only the keyframe→target range. Do not force a full lazy fill to maxTick first.
                 ReplaySessionData rangeSession = ReplayBinarySerializer.LoadChunkRange(this.currentFilePath, this.currentChunkedIndex, keyframe.Tick + 1, maxTick);
                 ReplaySessionData partialSession = new ReplaySessionData
                 {
                     Header = this.currentSession.Header,
                     Events = new List<ReplayEventDto>(),
-                    Keyframes = this.currentSession.Keyframes
+                    Keyframes = this.currentSession.Keyframes,
+                    ContainerVersion = this.currentSession.ContainerVersion
                 };
                 partialSession.Events.Add(new ReplayEventDto
                 {
@@ -728,10 +959,13 @@ namespace PuckReplayMod
                         ", events=" + partialSession.Events.Count + ".");
                 }
 
-                return this.converter.Convert(partialSession);
+                SortedList<int, List<ValueTuple<string, object>>> eventMap = this.converter.Convert(partialSession);
+                this.lastKeyframeRangeSession = eventMap != null && eventMap.Count > 0 ? partialSession : null;
+                return eventMap;
             }
             catch (Exception exception)
             {
+                this.lastKeyframeRangeSession = null;
                 ReplayModLog.Warning("Chunk range seek load failed; falling back to in-memory replay events: " + exception.Message);
                 return null;
             }
@@ -764,22 +998,113 @@ namespace PuckReplayMod
 
         private int GetPlayableMinTick()
         {
-            if (this.currentSession != null && this.currentSession.Events != null && this.currentSession.Events.Count > 0)
+            // The seek bar is the full clip. Loaded events are only the current
+            // keyframe/lazy window; using those as the min made backward scrub
+            // stop at the last keyframe after a jump.
+            return 0;
+        }
+
+        private bool CurrentEventMapCoversTick(int targetTick)
+        {
+            return this.currentEventMap != null &&
+                this.currentEventMap.Count > 0 &&
+                targetTick >= this.currentEventMap.Keys[0];
+        }
+
+        private void EnsurePlaybackEventsCoverTick(int targetTick)
+        {
+            if (this.CurrentEventMapCoversTick(targetTick))
             {
-                int minTick = int.MaxValue;
+                this.EnsureLazyEventsLoadedThrough(targetTick);
+                return;
+            }
+
+            if (!this.TryReloadPlaybackFromStart(targetTick))
+            {
+                this.EnsureLazyEventsLoadedThrough(targetTick);
+            }
+        }
+
+        private bool TryReloadPlaybackFromStart(int targetTick)
+        {
+            if (this.currentSession == null)
+            {
+                return false;
+            }
+
+            this.CancelPendingLazyChunkLoad();
+
+            ReplaySessionData rangeSession = null;
+            if (this.isLazyChunkPlayback && this.currentChunkedIndex != null && !string.IsNullOrEmpty(this.currentFilePath))
+            {
+                try
+                {
+                    rangeSession = ReplayBinarySerializer.LoadChunkRange(
+                        this.currentFilePath,
+                        this.currentChunkedIndex,
+                        0,
+                        targetTick);
+                }
+                catch (Exception exception)
+                {
+                    ReplayModLog.Warning("Replay start-range reload failed: " + exception.Message);
+                    return false;
+                }
+            }
+            else if (this.currentSession.Events != null)
+            {
+                rangeSession = new ReplaySessionData
+                {
+                    Header = this.currentSession.Header,
+                    Events = new List<ReplayEventDto>(),
+                    Keyframes = this.currentSession.Keyframes,
+                    ContainerVersion = this.currentSession.ContainerVersion
+                };
+
                 for (int i = 0; i < this.currentSession.Events.Count; i++)
                 {
                     ReplayEventDto replayEvent = this.currentSession.Events[i];
-                    if (replayEvent != null && replayEvent.Tick < minTick)
+                    if (replayEvent != null && replayEvent.Tick <= targetTick)
                     {
-                        minTick = replayEvent.Tick;
+                        rangeSession.Events.Add(replayEvent);
                     }
                 }
-
-                return minTick == int.MaxValue ? 0 : minTick;
             }
 
-            return this.currentEventMap != null && this.currentEventMap.Count > 0 ? this.currentEventMap.Keys[0] : 0;
+            if (rangeSession == null || rangeSession.Events == null || rangeSession.Events.Count == 0)
+            {
+                return false;
+            }
+
+            rangeSession.Header = this.currentSession.Header ?? rangeSession.Header;
+            rangeSession.Keyframes = this.currentSession.Keyframes;
+            rangeSession.ContainerVersion = this.currentSession.ContainerVersion;
+            rangeSession.IsLazyChunkRange = this.isLazyChunkPlayback;
+            rangeSession.LazyLoadedThroughTick = Math.Max(0, targetTick);
+
+            SortedList<int, List<ValueTuple<string, object>>> eventMap = this.converter.Convert(rangeSession);
+            if (eventMap == null || eventMap.Count == 0)
+            {
+                return false;
+            }
+
+            this.currentSession.Events = new List<ReplayEventDto>(rangeSession.Events);
+            this.currentSession.IsLazyChunkRange = this.isLazyChunkPlayback;
+            this.currentSession.LazyLoadedThroughTick = rangeSession.LazyLoadedThroughTick;
+            this.fullEventMap = eventMap;
+            this.currentEventMap = eventMap;
+            this.lazyLoadedThroughTick = rangeSession.LazyLoadedThroughTick;
+            this.gameStatePlayback.ReplaceEvents(rangeSession);
+            this.BuildCameraTargetRoster(this.currentSession);
+
+            if (this.settings != null && this.settings.EnableDebugProfiling)
+            {
+                ReplayModLog.Info(
+                    "Reloaded replay from start for seek: end=" + targetTick +
+                    ", events=" + rangeSession.Events.Count + ".");
+            }
+
+            return true;
         }
 
         private int GetPlayableMaxTick()
@@ -792,20 +1117,51 @@ namespace PuckReplayMod
             return this.currentEventMap != null && this.currentEventMap.Count > 0 ? this.currentEventMap.Keys[this.currentEventMap.Count - 1] : 0;
         }
 
-        private bool TrySeekForwardWithoutRestart(int targetTick, bool wasPaused, float speed, int maxTick)
+        private bool TrySeekWithoutRestart(int targetTick, bool wasPaused, float speed, int maxTick)
         {
             int currentTick = this.CurrentTick;
             int deltaTicks = targetTick - currentTick;
-            if (deltaTicks < 0 || deltaTicks > MaxFastForwardSeekTicks)
+            if (deltaTicks == 0)
+            {
+                ReplayPlaybackRuntime.SetPaused(targetTick >= maxTick || wasPaused);
+                return true;
+            }
+
+            if (Math.Abs(deltaTicks) > MaxFastForwardSeekTicks)
             {
                 return false;
             }
 
-            ReplayPlaybackRuntime.SetPlaybackSpeed(speed);
-            ReplayPlaybackRuntime.RunImmediateThrough(this.replayPlayer, targetTick, deltaTicks + 2);
-            if (this.CurrentTick < targetTick)
+            if (deltaTicks > 0)
             {
-                return false;
+                ReplayPlaybackRuntime.SetPlaybackSpeed(speed);
+                ReplayPlaybackRuntime.RunImmediateThrough(this.replayPlayer, targetTick, deltaTicks + 2);
+                if (this.CurrentTick < targetTick)
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                // Soft rewind: scrub poses/state back without restarting from a keyframe.
+                // Matches frame-step behavior; skip if players/pucks spawn or despawn in the gap.
+                if (this.currentEventMap == null || this.currentEventMap.Count == 0)
+                {
+                    return false;
+                }
+
+                int mapMinTick = this.currentEventMap.Keys[0];
+                if (targetTick < mapMinTick)
+                {
+                    return false;
+                }
+
+                if (this.HasLifecycleEventsBetween(targetTick, currentTick))
+                {
+                    return false;
+                }
+
+                ReplayPlaybackRuntime.SetPlaybackSpeed(speed);
             }
 
             this.ApplyLatestTransformsThrough(targetTick);
@@ -871,6 +1227,7 @@ namespace PuckReplayMod
 
         public void Close()
         {
+            this.CancelPendingLazyChunkLoad();
             this.gameStatePlayback.Close();
             if (this.replayPlayer != null && this.replayPlayer.IsReplaying && NetworkManager.Singleton != null && NetworkManager.Singleton.IsHost)
             {
@@ -898,7 +1255,15 @@ namespace PuckReplayMod
             this.cameraTargetClientId = null;
             this.ResetFirstPersonCameraSmoothing();
             this.RestoreFirstPersonTargetRenderers();
+            ReplayPhotoMode.ForceExit();
             this.RestoreLocalSpectatorFieldOfView();
+            ReplayGoaliePadCapture.ClearPlaybackContainerVersion();
+            ReplayGoaliePadCapture.ClearAll();
+        }
+
+        public void RequestReskinRefresh()
+        {
+            this.toasterReskinCompatibility.RequestApply();
         }
 
         private void EnsureCameraTarget()
@@ -936,7 +1301,7 @@ namespace PuckReplayMod
 
         private Player GetCameraTargetPlayer()
         {
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
             if (playerManager == null)
             {
                 return null;
@@ -944,10 +1309,10 @@ namespace PuckReplayMod
 
             if (this.cameraTargetClientId.HasValue)
             {
-                return playerManager.GetReplayPlayerByClientId(this.cameraTargetClientId.Value);
+                return PlayerRegistry.GetReplayPlayerByClientId(this.cameraTargetClientId.Value);
             }
 
-            foreach (Player player in playerManager.GetReplayPlayers())
+            foreach (Player player in PlayerRegistry.GetReplayPlayers())
             {
                 if (player != null)
                 {
@@ -1144,11 +1509,11 @@ namespace PuckReplayMod
 
         private static string FormatCameraTargetLabel(Player player, ulong originalOwnerClientId)
         {
-            string username = player.Username.Value.ToString();
+            string username = player.Username.ToString();
             string label = string.IsNullOrEmpty(username) ? "Replay Player " + originalOwnerClientId : username;
-            if (player.Number.Value > 0)
+            if (player.Number > 0)
             {
-                label = "#" + player.Number.Value + " " + label;
+                label = "#" + player.Number + " " + label;
             }
 
             return label;
@@ -1214,6 +1579,12 @@ namespace PuckReplayMod
                 return;
             }
 
+            if (ReplayPhotoMode.IsActive)
+            {
+                spectatorCamera.UnityCamera.fieldOfView = ReplayPhotoMode.FieldOfView;
+                return;
+            }
+
             float fov = this.settings != null ? this.settings.PlaybackFirstPersonFov : SettingsManager.Fov;
             spectatorCamera.UnityCamera.fieldOfView = Mathf.Clamp(fov, 60f, 120f);
         }
@@ -1222,7 +1593,7 @@ namespace PuckReplayMod
         {
             if (spectatorCamera != null && spectatorCamera.UnityCamera != null)
             {
-                spectatorCamera.UnityCamera.fieldOfView = SettingsManager.Fov;
+                spectatorCamera.UnityCamera.fieldOfView = ReplayPhotoMode.ResolveFieldOfView(SettingsManager.Fov);
             }
         }
 
@@ -1352,12 +1723,13 @@ namespace PuckReplayMod
 
         private void RestoreLocalSpectatorFieldOfView()
         {
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
-            Player localPlayer = playerManager != null ? playerManager.GetLocalPlayer() : null;
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
+            Player localPlayer = playerManager != null ? PlayerRegistry.LocalPlayer : null;
             SpectatorCamera spectatorCamera = localPlayer != null ? localPlayer.SpectatorCamera : null;
             if (spectatorCamera != null && spectatorCamera.UnityCamera != null)
             {
-                spectatorCamera.UnityCamera.fieldOfView = SettingsManager.Fov;
+                spectatorCamera.UnityCamera.fieldOfView =
+                    ReplayPhotoMode.ResolveFieldOfView(SettingsManager.Fov);
             }
         }
 
@@ -1367,8 +1739,8 @@ namespace PuckReplayMod
             {
                 HideReplaySelectionViews();
 
-                PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
-                Player localPlayer = playerManager != null ? playerManager.GetLocalPlayer() : null;
+                PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
+                Player localPlayer = playerManager != null ? PlayerRegistry.LocalPlayer : null;
                 if (localPlayer == null || NetworkManager.Singleton == null || !NetworkManager.Singleton.IsServer)
                 {
                     return;
@@ -1397,7 +1769,7 @@ namespace PuckReplayMod
 
             if (localPlayer.SpectatorCamera.transform.position.y < 2f)
             {
-                localPlayer.Server_DespawnSpectatorCamera();
+                PuckRefs.DespawnSpectator(localPlayer);
                 localPlayer.Server_SpawnSpectatorCamera(ReplaySpectatorSpawnPosition, ReplaySpectatorSpawnRotation);
             }
 
@@ -1406,21 +1778,14 @@ namespace PuckReplayMod
 
         private static void HideReplaySelectionViews()
         {
-            UIManager uiManager = MonoBehaviourSingleton<UIManager>.Instance;
+            UIManager uiManager = PuckRefs.Find<UIManager>();
             if (uiManager == null)
             {
                 return;
             }
 
-            if (uiManager.TeamSelect != null && uiManager.TeamSelect.IsVisible)
-            {
-                uiManager.TeamSelect.Hide();
-            }
-
-            if (uiManager.PositionSelect != null && uiManager.PositionSelect.IsVisible)
-            {
-                uiManager.PositionSelect.Hide();
-            }
+            PuckRefs.ForceHide(uiManager.GetComponent<UITeamSelect>());
+            PuckRefs.ForceHide(uiManager.GetComponent<UIPositionSelect>());
         }
 
         private void PrepareSceneForReplay()
@@ -1429,19 +1794,16 @@ namespace PuckReplayMod
             {
                 this.EnforceSpectatorMode();
 
-                if (MonoBehaviourSingleton<PuckManager>.Instance != null)
+                PuckRefs.DespawnLivePucks();
+
+                if (PuckRefs.Find<GameManager>() != null)
                 {
-                    MonoBehaviourSingleton<PuckManager>.Instance.Server_DespawnPucks(false);
+                    PuckRefs.Find<GameManager>().Server_StopTicking();
                 }
 
-                if (NetworkBehaviourSingleton<GameManager>.Instance != null)
+                if (PuckRefs.Find<ReplayManager>() != null)
                 {
-                    NetworkBehaviourSingleton<GameManager>.Instance.Server_StopTicking();
-                }
-
-                if (MonoBehaviourSingleton<ReplayManager>.Instance != null)
-                {
-                    MonoBehaviourSingleton<ReplayManager>.Instance.Server_StopRecording();
+                    PuckRefs.Find<ReplayManager>().Server_StopRecording();
                 }
             }
             catch (Exception exception)
@@ -1520,7 +1882,7 @@ namespace PuckReplayMod
 
         private void ApplyPlayerInputs(Dictionary<ulong, ReplayInputFrame> inputs)
         {
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
             if (playerManager == null)
             {
                 return;
@@ -1528,7 +1890,7 @@ namespace PuckReplayMod
 
             foreach (ReplayInputFrame input in inputs.Values)
             {
-                Player player = playerManager.GetReplayPlayerByClientId(input.OwnerClientId);
+                Player player = PlayerRegistry.GetReplayPlayerByClientId(input.OwnerClientId);
                 if (player == null || player.PlayerInput == null)
                 {
                     continue;
@@ -1559,7 +1921,7 @@ namespace PuckReplayMod
 
         private void ApplyBodyMoves(Dictionary<ulong, ReplayBodyPoseFrame> moves)
         {
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
             if (playerManager == null)
             {
                 return;
@@ -1567,7 +1929,7 @@ namespace PuckReplayMod
 
             foreach (ReplayBodyPoseFrame move in moves.Values)
             {
-                Player player = playerManager.GetReplayPlayerByClientId(move.OwnerClientId);
+                Player player = PlayerRegistry.GetReplayPlayerByClientId(move.OwnerClientId);
                 if (player == null || player.PlayerBody == null)
                 {
                     continue;
@@ -1577,22 +1939,22 @@ namespace PuckReplayMod
                 ApplySynchronizedPose(player.PlayerBody.SynchronizedObject, player.PlayerBody.transform, player.PlayerBody.Rigidbody, move.Position, move.Rotation, move.LinearVelocity, move.AngularVelocity);
                 if (move.HasBodyState)
                 {
-                    player.PlayerBody.Stamina.Value = move.Stamina;
-                    player.PlayerBody.Speed.Value = move.Speed;
-                    player.PlayerBody.IsSprinting.Value = move.IsSprinting;
-                    player.PlayerBody.IsSliding.Value = move.IsSliding;
-                    player.PlayerBody.IsStopping.Value = move.IsStopping;
-                    player.PlayerBody.IsExtendedLeft.Value = move.IsExtendedLeft;
-                    player.PlayerBody.IsExtendedRight.Value = move.IsExtendedRight;
+                    PuckRefs.SetNetwork(player.PlayerBody, "stamina", move.Stamina);
+                    PuckRefs.SetNetwork(player.PlayerBody, "speed", move.Speed);
+                    PuckRefs.SetNetwork(player.PlayerBody, "isSprinting", move.IsSprinting);
+                    PuckRefs.SetNetwork(player.PlayerBody, "isSliding", move.IsSliding);
+                    PuckRefs.SetNetwork(player.PlayerBody, "isStopping", move.IsStopping);
+                    PuckRefs.SetNetwork(player.PlayerBody, "isExtendedLeft", move.IsExtendedLeft);
+                    PuckRefs.SetNetwork(player.PlayerBody, "isExtendedRight", move.IsExtendedRight);
                 }
-                player.PlayerBody.HasFallen.Value = move.HasFallen;
+                PuckRefs.SetNetwork(player.PlayerBody, "hasFallen", move.HasFallen);
                 ReplayGoaliePadCapture.Apply(player, move);
             }
         }
 
         private void ApplyStickMoves(Dictionary<ulong, ReplayStickPoseFrame> moves)
         {
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
             if (playerManager == null)
             {
                 return;
@@ -1600,7 +1962,7 @@ namespace PuckReplayMod
 
             foreach (ReplayStickPoseFrame move in moves.Values)
             {
-                Player player = playerManager.GetReplayPlayerByClientId(move.OwnerClientId);
+                Player player = PlayerRegistry.GetReplayPlayerByClientId(move.OwnerClientId);
                 if (player == null || player.Stick == null)
                 {
                     continue;
@@ -1736,7 +2098,7 @@ namespace PuckReplayMod
             Dictionary<ulong, ReplayBodyPoseFrame> nextMoves,
             float fraction)
         {
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
             if (playerManager == null || currentMoves == null || nextMoves == null)
             {
                 return 0;
@@ -1751,7 +2113,7 @@ namespace PuckReplayMod
                     continue;
                 }
 
-                Player player = playerManager.GetReplayPlayerByClientId(entry.Key);
+                Player player = PlayerRegistry.GetReplayPlayerByClientId(entry.Key);
                 if (player == null || player.PlayerBody == null)
                 {
                     continue;
@@ -1766,15 +2128,15 @@ namespace PuckReplayMod
                 ApplySynchronizedPose(player.PlayerBody.SynchronizedObject, player.PlayerBody.transform, player.PlayerBody.Rigidbody, position, rotation, linearVelocity, angularVelocity);
                 if (currentMove.HasBodyState && nextMove.HasBodyState)
                 {
-                    player.PlayerBody.Stamina.Value = Mathf.Lerp(currentMove.Stamina, nextMove.Stamina, fraction);
-                    player.PlayerBody.Speed.Value = Mathf.Lerp(currentMove.Speed, nextMove.Speed, fraction);
-                    player.PlayerBody.IsSprinting.Value = fraction < 0.5f ? currentMove.IsSprinting : nextMove.IsSprinting;
-                    player.PlayerBody.IsSliding.Value = fraction < 0.5f ? currentMove.IsSliding : nextMove.IsSliding;
-                    player.PlayerBody.IsStopping.Value = fraction < 0.5f ? currentMove.IsStopping : nextMove.IsStopping;
-                    player.PlayerBody.IsExtendedLeft.Value = fraction < 0.5f ? currentMove.IsExtendedLeft : nextMove.IsExtendedLeft;
-                    player.PlayerBody.IsExtendedRight.Value = fraction < 0.5f ? currentMove.IsExtendedRight : nextMove.IsExtendedRight;
+                    PuckRefs.SetNetwork(player.PlayerBody, "stamina", Mathf.Lerp(currentMove.Stamina, nextMove.Stamina, fraction));
+                    PuckRefs.SetNetwork(player.PlayerBody, "speed", Mathf.Lerp(currentMove.Speed, nextMove.Speed, fraction));
+                    PuckRefs.SetNetwork(player.PlayerBody, "isSprinting", fraction < 0.5f ? currentMove.IsSprinting : nextMove.IsSprinting);
+                    PuckRefs.SetNetwork(player.PlayerBody, "isSliding", fraction < 0.5f ? currentMove.IsSliding : nextMove.IsSliding);
+                    PuckRefs.SetNetwork(player.PlayerBody, "isStopping", fraction < 0.5f ? currentMove.IsStopping : nextMove.IsStopping);
+                    PuckRefs.SetNetwork(player.PlayerBody, "isExtendedLeft", fraction < 0.5f ? currentMove.IsExtendedLeft : nextMove.IsExtendedLeft);
+                    PuckRefs.SetNetwork(player.PlayerBody, "isExtendedRight", fraction < 0.5f ? currentMove.IsExtendedRight : nextMove.IsExtendedRight);
                 }
-                player.PlayerBody.HasFallen.Value = fraction < 0.5f ? currentMove.HasFallen : nextMove.HasFallen;
+                PuckRefs.SetNetwork(player.PlayerBody, "hasFallen", fraction < 0.5f ? currentMove.HasFallen : nextMove.HasFallen);
                 ReplayGoaliePadCapture.ApplyInterpolated(player, currentMove, nextMove, fraction);
                 applied++;
             }
@@ -1787,7 +2149,7 @@ namespace PuckReplayMod
             Dictionary<ulong, ReplayStickPoseFrame> nextMoves,
             float fraction)
         {
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
             if (playerManager == null || currentMoves == null || nextMoves == null)
             {
                 return 0;
@@ -1802,7 +2164,7 @@ namespace PuckReplayMod
                     continue;
                 }
 
-                Player player = playerManager.GetReplayPlayerByClientId(entry.Key);
+                Player player = PlayerRegistry.GetReplayPlayerByClientId(entry.Key);
                 if (player == null || player.Stick == null)
                 {
                     continue;
@@ -1936,8 +2298,15 @@ namespace PuckReplayMod
 
             rigidbody.position = position;
             rigidbody.rotation = rotation;
-            rigidbody.linearVelocity = linearVelocity;
-            rigidbody.angularVelocity = angularVelocity;
+
+            // Replay actors are kinematic; assigning velocity spams Unity's PhysX log
+            // ("Setting linear/angular velocity of a kinematic body is not supported")
+            // and tanks performance while scrubbing.
+            if (!rigidbody.isKinematic)
+            {
+                rigidbody.linearVelocity = linearVelocity;
+                rigidbody.angularVelocity = angularVelocity;
+            }
         }
 
         private static void ApplySynchronizedPose(
@@ -1995,23 +2364,23 @@ namespace PuckReplayMod
                 return;
             }
 
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
             if (playerManager != null)
             {
                 foreach (ReplayBodyPoseFrame move in this.pausedBodySnapshots.Values)
                 {
-                    Player player = playerManager.GetReplayPlayerByClientId(move.OwnerClientId);
+                    Player player = PlayerRegistry.GetReplayPlayerByClientId(move.OwnerClientId);
                     if (player != null && player.PlayerBody != null)
                     {
                         ApplySynchronizedPose(player.PlayerBody.SynchronizedObject, player.PlayerBody.transform, player.PlayerBody.Rigidbody, move.Position, move.Rotation, Vector3.zero, Vector3.zero);
-                        player.PlayerBody.HasFallen.Value = move.HasFallen;
+                        PuckRefs.SetNetwork(player.PlayerBody, "hasFallen", move.HasFallen);
                         ReplayGoaliePadCapture.Apply(player, move);
                     }
                 }
 
                 foreach (ReplayStickPoseFrame move in this.pausedStickSnapshots.Values)
                 {
-                    Player player = playerManager.GetReplayPlayerByClientId(move.OwnerClientId);
+                    Player player = PlayerRegistry.GetReplayPlayerByClientId(move.OwnerClientId);
                     if (player != null && player.Stick != null)
                     {
                         ApplySynchronizedPose(player.Stick.SynchronizedObject, player.Stick.transform, player.Stick.Rigidbody, move.Position, move.Rotation, Vector3.zero, Vector3.zero);
@@ -2032,17 +2401,73 @@ namespace PuckReplayMod
             }
 
             this.ForceReplayPlayerMeshPoses();
+            this.MutePausedReplayMotionAudio();
+        }
+
+        /// <summary>
+        /// PlayerBody/Puck FixedUpdate (and Server_UpdateAudio) are skipped while paused, so ice/wind
+        /// loop volumes stay at the last playing values. Explicitly mute them each paused tick.
+        /// </summary>
+        private void MutePausedReplayMotionAudio()
+        {
+            if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsServer)
+            {
+                return;
+            }
+
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
+            if (playerManager != null)
+            {
+                foreach (Player player in PlayerRegistry.GetReplayPlayers())
+                {
+                    if (player == null || player.PlayerBody == null)
+                    {
+                        continue;
+                    }
+
+                    MuteSynchronizedAudio(PlayerBodyIceAudioField, player.PlayerBody);
+                    MuteSynchronizedAudio(PlayerBodyWindAudioField, player.PlayerBody);
+                }
+            }
+
+            if (this.replayPlayer == null)
+            {
+                return;
+            }
+
+            foreach (ReplayPuckPoseFrame move in this.pausedPuckSnapshots.Values)
+            {
+                Puck puck = this.nativeAdapter.GetReplayPuck(this.replayPlayer, move.NetworkObjectId);
+                if (puck != null)
+                {
+                    MuteSynchronizedAudio(PuckWindAudioField, puck);
+                }
+            }
+        }
+
+        private static void MuteSynchronizedAudio(FieldInfo field, object owner)
+        {
+            if (field == null || owner == null)
+            {
+                return;
+            }
+
+            SynchronizedAudio audio = field.GetValue(owner) as SynchronizedAudio;
+            if (audio != null)
+            {
+                audio.Server_SetVolume(0f);
+            }
         }
 
         private void ForceReplayPlayerMeshPoses()
         {
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
             if (playerManager == null)
             {
                 return;
             }
 
-            foreach (Player player in playerManager.GetReplayPlayers())
+            foreach (Player player in PlayerRegistry.GetReplayPlayers())
             {
                 if (player == null || player.PlayerBody == null || player.PlayerBody.PlayerMesh == null)
                 {
@@ -2050,7 +2475,7 @@ namespace PuckReplayMod
                 }
 
                 PlayerInput input = player.PlayerInput;
-                player.PlayerBody.PlayerMesh.SetLegsPadsActive(player.Role == PlayerRole.Goalie);
+                player.PlayerBody.PlayerMesh.SetLegPadsActive(player.Role == PlayerRole.Goalie);
                 if (input != null && (input.LookInput.ServerValue || input.TrackInput.ServerValue) && player.PlayerCamera != null)
                 {
                     player.PlayerCamera.transform.localRotation = Quaternion.Euler(input.LookAngleInput.ServerValue);

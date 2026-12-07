@@ -20,12 +20,6 @@ namespace PuckReplayMod
         Hidden
     }
 
-    public enum ReplayPlaybackUiInputMode
-    {
-        Toggle,
-        Hold
-    }
-
     public enum ReplayPlaybackCameraMode
     {
         Free,
@@ -42,15 +36,15 @@ namespace PuckReplayMod
     public class ReplayModSettings
     {
         private const string Prefix = "PuckReplayMod.";
-        private const int HotkeyDefaultProfileVersion = 2;
+        private const int HotkeyDefaultProfileVersion = 3;
         private const string HotkeyDefaultProfileVersionKey = Prefix + "HotkeyDefaultProfileVersion";
         private const KeyCode DefaultManualRecordingKey = KeyCode.F9;
         private const KeyCode DefaultInstantReplayKey = KeyCode.F10;
         private const KeyCode DefaultMarkerKey = KeyCode.F4;
         private const KeyCode DefaultToggleStatusBadgeKey = KeyCode.F2;
         private const KeyCode DefaultToggleReplayTimeKey = KeyCode.F3;
-        private const KeyCode DefaultPlaybackUiInputKey = KeyCode.LeftAlt;
-        private const KeyCode DefaultCaptureModeKey = KeyCode.F1;
+        private const KeyCode DefaultCaptureModeKey = KeyCode.LeftAlt;
+        private const KeyCode DefaultScreenshotKey = KeyCode.Print;
 
         public ReplayRecordingMode RecordingMode = ReplayRecordingMode.AutomaticSave;
         public bool SaveOnDisconnect = true;
@@ -68,16 +62,15 @@ namespace PuckReplayMod
         public KeyCode MarkerKey = DefaultMarkerKey;
         public KeyCode ToggleStatusBadgeKey = DefaultToggleStatusBadgeKey;
         public KeyCode ToggleReplayTimeKey = DefaultToggleReplayTimeKey;
-        public KeyCode PlaybackUiInputKey = DefaultPlaybackUiInputKey;
         public KeyCode CaptureModeKey = DefaultCaptureModeKey;
+        public KeyCode ScreenshotKey = DefaultScreenshotKey;
         public ReplayHotkey ManualRecordingHotkey = ReplayHotkey.FromKey(DefaultManualRecordingKey);
         public ReplayHotkey InstantReplayHotkey = ReplayHotkey.FromKey(DefaultInstantReplayKey);
         public ReplayHotkey MarkerHotkey = ReplayHotkey.FromKey(DefaultMarkerKey);
         public ReplayHotkey ToggleStatusBadgeHotkey = ReplayHotkey.FromKey(DefaultToggleStatusBadgeKey);
         public ReplayHotkey ToggleReplayTimeHotkey = ReplayHotkey.FromKey(DefaultToggleReplayTimeKey);
-        public ReplayHotkey PlaybackUiInputHotkey = ReplayHotkey.FromKey(DefaultPlaybackUiInputKey);
         public ReplayHotkey CaptureModeHotkey = ReplayHotkey.FromKey(DefaultCaptureModeKey);
-        public ReplayPlaybackUiInputMode PlaybackUiInputMode = ReplayPlaybackUiInputMode.Toggle;
+        public ReplayHotkey ScreenshotHotkey = ReplayHotkey.FromKey(DefaultScreenshotKey);
         public bool EnableDebugProfiling = false;
         public bool EnableKeyframeSeeking = true;
         public bool ShowStatusIndicator = true;
@@ -89,6 +82,7 @@ namespace PuckReplayMod
         public bool ClearChatOnPlaybackStart = true;
         public float PlaybackThirdPersonCameraDistance = 4.25f;
         public float PlaybackFirstPersonFov = 90f;
+        public float PlaybackLmbDragLookSensitivity = 0.6f;
         public bool EnableSlowMotionInterpolation = true;
         public bool EnableFirstPersonCameraSmoothing = true;
         public float FirstPersonCameraSmoothingSpeed = 18f;
@@ -99,8 +93,12 @@ namespace PuckReplayMod
         public bool CaptureModeHideReplayOverlays = true;
         public bool CaptureModeHideGameHud = true;
         public bool CaptureModeHideChat = true;
-        public bool CaptureModeHideMinimap = true;
+        public bool CaptureModeHideMinimap = false;
         public bool CaptureModeHidePlayerNames = true;
+        public bool CaptureModeBodiesAndSticksOnly = false;
+        public bool CaptureModeKeepPuckVisible = true;
+        public bool PhlAutoDeleteAfterPlayback = true;
+        public string PhlLibrarySeason = ReplayModConstants.PhlLibrarySeasonS5;
 
         public static ReplayModSettings Load()
         {
@@ -131,13 +129,13 @@ namespace PuckReplayMod
                 EnableKeyframeSeeking = PlayerPrefs.GetInt(Prefix + "EnableKeyframeSeeking", 1) == 1,
                 StatusIndicatorVisibility = LoadEnum(Prefix + "StatusIndicatorVisibility", ReplayIndicatorVisibility.Always),
                 StatusIndicatorPosition = LoadEnum(Prefix + "StatusIndicatorPosition", ReplayOverlayPosition.BottomLeft),
-                PlaybackUiInputMode = LoadEnum(Prefix + "PlaybackUiInputMode", ReplayPlaybackUiInputMode.Toggle),
                 ShowPlaybackTimeline = PlayerPrefs.GetInt(Prefix + "ShowPlaybackTimeline", 1) == 1,
                 PlaybackTimelinePosition = LoadEnum(Prefix + "PlaybackTimelinePosition", ReplayOverlayPosition.BottomLeft),
                 ShowReplayChat = PlayerPrefs.GetInt(Prefix + "ShowReplayChat", 1) == 1,
                 ClearChatOnPlaybackStart = PlayerPrefs.GetInt(Prefix + "ClearChatOnPlaybackStart", 1) == 1,
                 PlaybackThirdPersonCameraDistance = Mathf.Clamp(PlayerPrefs.GetFloat(Prefix + "PlaybackThirdPersonCameraDistance", 4.25f), 1.5f, 12f),
                 PlaybackFirstPersonFov = Mathf.Clamp(PlayerPrefs.GetFloat(Prefix + "PlaybackFirstPersonFov", 90f), 60f, 120f),
+                PlaybackLmbDragLookSensitivity = Mathf.Clamp(PlayerPrefs.GetFloat(Prefix + "PlaybackLmbDragLookSensitivity", 0.6f), 0.1f, 2f),
                 EnableSlowMotionInterpolation = PlayerPrefs.GetInt(Prefix + "EnableSlowMotionInterpolation", 1) == 1,
                 EnableFirstPersonCameraSmoothing = PlayerPrefs.GetInt(Prefix + "EnableFirstPersonCameraSmoothing", 1) == 1,
                 FirstPersonCameraSmoothingSpeed = Mathf.Clamp(PlayerPrefs.GetFloat(Prefix + "FirstPersonCameraSmoothingSpeed", 18f), 1f, 60f),
@@ -148,8 +146,13 @@ namespace PuckReplayMod
                 CaptureModeHideReplayOverlays = PlayerPrefs.GetInt(Prefix + "CaptureModeHideReplayOverlays", 1) == 1,
                 CaptureModeHideGameHud = PlayerPrefs.GetInt(Prefix + "CaptureModeHideGameHud", 1) == 1,
                 CaptureModeHideChat = PlayerPrefs.GetInt(Prefix + "CaptureModeHideChat", 1) == 1,
-                CaptureModeHideMinimap = PlayerPrefs.GetInt(Prefix + "CaptureModeHideMinimap", 1) == 1,
-                CaptureModeHidePlayerNames = PlayerPrefs.GetInt(Prefix + "CaptureModeHidePlayerNames", 1) == 1
+                CaptureModeHideMinimap = PlayerPrefs.GetInt(Prefix + "CaptureModeHideMinimap", 0) == 1,
+                CaptureModeHidePlayerNames = PlayerPrefs.GetInt(Prefix + "CaptureModeHidePlayerNames", 1) == 1,
+                CaptureModeBodiesAndSticksOnly = PlayerPrefs.GetInt(Prefix + "CaptureModeBodiesAndSticksOnly", 0) == 1,
+                CaptureModeKeepPuckVisible = PlayerPrefs.GetInt(Prefix + "CaptureModeKeepPuckVisible", 1) == 1,
+                PhlAutoDeleteAfterPlayback = PlayerPrefs.GetInt(Prefix + "PhlAutoDeleteAfterPlayback", 1) == 1,
+                PhlLibrarySeason = NormalizePhlLibrarySeason(
+                    PlayerPrefs.GetString(Prefix + "PhlLibrarySeason", ReplayModConstants.PhlLibrarySeasonS5))
             };
 
             string manualRecordingKey = PlayerPrefs.GetString(Prefix + "ManualRecordingKey", DefaultManualRecordingKey.ToString());
@@ -184,16 +187,16 @@ namespace PuckReplayMod
                 settings.ToggleReplayTimeKey = parsed;
             }
 
-            string playbackUiInputKey = PlayerPrefs.GetString(Prefix + "PlaybackUiInputKey", DefaultPlaybackUiInputKey.ToString());
-            if (Enum.TryParse(playbackUiInputKey, true, out parsed))
-            {
-                settings.PlaybackUiInputKey = parsed;
-            }
-
             string captureModeKey = PlayerPrefs.GetString(Prefix + "CaptureModeKey", DefaultCaptureModeKey.ToString());
             if (Enum.TryParse(captureModeKey, true, out parsed))
             {
                 settings.CaptureModeKey = parsed;
+            }
+
+            string screenshotKey = PlayerPrefs.GetString(Prefix + "ScreenshotKey", DefaultScreenshotKey.ToString());
+            if (Enum.TryParse(screenshotKey, true, out parsed))
+            {
+                settings.ScreenshotKey = parsed;
             }
 
             settings.ManualRecordingHotkey = LoadHotkey("ManualRecordingHotkey", settings.ManualRecordingKey);
@@ -201,9 +204,10 @@ namespace PuckReplayMod
             settings.MarkerHotkey = LoadHotkey("MarkerHotkey", settings.MarkerKey);
             settings.ToggleStatusBadgeHotkey = LoadHotkey("ToggleStatusBadgeHotkey", settings.ToggleStatusBadgeKey);
             settings.ToggleReplayTimeHotkey = LoadHotkey("ToggleReplayTimeHotkey", settings.ToggleReplayTimeKey);
-            settings.PlaybackUiInputHotkey = LoadHotkey("PlaybackUiInputHotkey", settings.PlaybackUiInputKey);
             settings.CaptureModeHotkey = LoadHotkey("CaptureModeHotkey", settings.CaptureModeKey);
+            settings.ScreenshotHotkey = LoadHotkey("ScreenshotHotkey", settings.ScreenshotKey);
             settings.ApplyHotkeyDefaultMigration();
+            settings.ApplyCaptureModeMinimapDefaultMigration();
             settings.SyncLegacyKeysFromHotkeys();
             settings.ShowStatusIndicator = PlayerPrefs.GetInt(Prefix + "ShowStatusIndicator", 1) == 1;
             if (settings.StatusIndicatorVisibility == ReplayIndicatorVisibility.Hidden)
@@ -236,17 +240,16 @@ namespace PuckReplayMod
             PlayerPrefs.SetString(Prefix + "MarkerKey", this.MarkerKey.ToString());
             PlayerPrefs.SetString(Prefix + "ToggleStatusBadgeKey", this.ToggleStatusBadgeKey.ToString());
             PlayerPrefs.SetString(Prefix + "ToggleReplayTimeKey", this.ToggleReplayTimeKey.ToString());
-            PlayerPrefs.SetString(Prefix + "PlaybackUiInputKey", this.PlaybackUiInputKey.ToString());
             PlayerPrefs.SetString(Prefix + "CaptureModeKey", this.CaptureModeKey.ToString());
+            PlayerPrefs.SetString(Prefix + "ScreenshotKey", this.ScreenshotKey.ToString());
             PlayerPrefs.SetString(Prefix + "ManualRecordingHotkey", SafeSerializeHotkey(this.ManualRecordingHotkey, DefaultManualRecordingKey));
             PlayerPrefs.SetString(Prefix + "InstantReplayHotkey", SafeSerializeHotkey(this.InstantReplayHotkey, DefaultInstantReplayKey));
             PlayerPrefs.SetString(Prefix + "MarkerHotkey", SafeSerializeHotkey(this.MarkerHotkey, DefaultMarkerKey));
             PlayerPrefs.SetString(Prefix + "ToggleStatusBadgeHotkey", SafeSerializeHotkey(this.ToggleStatusBadgeHotkey, DefaultToggleStatusBadgeKey));
             PlayerPrefs.SetString(Prefix + "ToggleReplayTimeHotkey", SafeSerializeHotkey(this.ToggleReplayTimeHotkey, DefaultToggleReplayTimeKey));
-            PlayerPrefs.SetString(Prefix + "PlaybackUiInputHotkey", SafeSerializeHotkey(this.PlaybackUiInputHotkey, DefaultPlaybackUiInputKey));
             PlayerPrefs.SetString(Prefix + "CaptureModeHotkey", SafeSerializeHotkey(this.CaptureModeHotkey, DefaultCaptureModeKey));
+            PlayerPrefs.SetString(Prefix + "ScreenshotHotkey", SafeSerializeHotkey(this.ScreenshotHotkey, DefaultScreenshotKey));
             PlayerPrefs.SetInt(HotkeyDefaultProfileVersionKey, HotkeyDefaultProfileVersion);
-            PlayerPrefs.SetString(Prefix + "PlaybackUiInputMode", this.PlaybackUiInputMode.ToString());
             PlayerPrefs.SetInt(Prefix + "EnableDebugProfiling", this.EnableDebugProfiling ? 1 : 0);
             PlayerPrefs.SetInt(Prefix + "EnableKeyframeSeeking", this.EnableKeyframeSeeking ? 1 : 0);
             PlayerPrefs.SetInt(Prefix + "ShowStatusIndicator", this.ShowStatusIndicator ? 1 : 0);
@@ -258,6 +261,7 @@ namespace PuckReplayMod
             PlayerPrefs.SetInt(Prefix + "ClearChatOnPlaybackStart", this.ClearChatOnPlaybackStart ? 1 : 0);
             PlayerPrefs.SetFloat(Prefix + "PlaybackThirdPersonCameraDistance", Mathf.Clamp(this.PlaybackThirdPersonCameraDistance, 1.5f, 12f));
             PlayerPrefs.SetFloat(Prefix + "PlaybackFirstPersonFov", Mathf.Clamp(this.PlaybackFirstPersonFov, 60f, 120f));
+            PlayerPrefs.SetFloat(Prefix + "PlaybackLmbDragLookSensitivity", Mathf.Clamp(this.PlaybackLmbDragLookSensitivity, 0.1f, 2f));
             PlayerPrefs.SetInt(Prefix + "EnableSlowMotionInterpolation", this.EnableSlowMotionInterpolation ? 1 : 0);
             PlayerPrefs.SetInt(Prefix + "EnableFirstPersonCameraSmoothing", this.EnableFirstPersonCameraSmoothing ? 1 : 0);
             PlayerPrefs.SetFloat(Prefix + "FirstPersonCameraSmoothingSpeed", Mathf.Clamp(this.FirstPersonCameraSmoothingSpeed, 1f, 60f));
@@ -270,6 +274,10 @@ namespace PuckReplayMod
             PlayerPrefs.SetInt(Prefix + "CaptureModeHideChat", this.CaptureModeHideChat ? 1 : 0);
             PlayerPrefs.SetInt(Prefix + "CaptureModeHideMinimap", this.CaptureModeHideMinimap ? 1 : 0);
             PlayerPrefs.SetInt(Prefix + "CaptureModeHidePlayerNames", this.CaptureModeHidePlayerNames ? 1 : 0);
+            PlayerPrefs.SetInt(Prefix + "CaptureModeBodiesAndSticksOnly", this.CaptureModeBodiesAndSticksOnly ? 1 : 0);
+            PlayerPrefs.SetInt(Prefix + "CaptureModeKeepPuckVisible", this.CaptureModeKeepPuckVisible ? 1 : 0);
+            PlayerPrefs.SetInt(Prefix + "PhlAutoDeleteAfterPlayback", this.PhlAutoDeleteAfterPlayback ? 1 : 0);
+            PlayerPrefs.SetString(Prefix + "PhlLibrarySeason", NormalizePhlLibrarySeason(this.PhlLibrarySeason));
             PlayerPrefs.Save();
         }
 
@@ -297,6 +305,19 @@ namespace PuckReplayMod
             return (hotkey ?? ReplayHotkey.FromKey(fallback)).Serialize();
         }
 
+        private void ApplyCaptureModeMinimapDefaultMigration()
+        {
+            const string migratedKey = Prefix + "CaptureModeHideMinimapDefaultOff";
+            if (PlayerPrefs.GetInt(migratedKey, 0) == 1)
+            {
+                return;
+            }
+
+            this.CaptureModeHideMinimap = false;
+            PlayerPrefs.SetInt(Prefix + "CaptureModeHideMinimap", 0);
+            PlayerPrefs.SetInt(migratedKey, 1);
+        }
+
         private void ApplyHotkeyDefaultMigration()
         {
             int currentVersion = PlayerPrefs.GetInt(HotkeyDefaultProfileVersionKey, 0);
@@ -310,7 +331,7 @@ namespace PuckReplayMod
             MigrateHotkeyIfOldDefault(ref this.MarkerHotkey, KeyCode.F4, DefaultMarkerKey);
             MigrateHotkeyIfOldDefault(ref this.ToggleStatusBadgeHotkey, KeyCode.F7, DefaultToggleStatusBadgeKey);
             MigrateHotkeyIfOldDefault(ref this.ToggleReplayTimeHotkey, KeyCode.F8, DefaultToggleReplayTimeKey);
-            MigrateHotkeyIfOldDefault(ref this.PlaybackUiInputHotkey, KeyCode.LeftAlt, DefaultPlaybackUiInputKey);
+            MigrateHotkeyIfOldDefault(ref this.CaptureModeHotkey, KeyCode.F1, DefaultCaptureModeKey);
             MigrateHotkeyIfOldDefault(ref this.CaptureModeHotkey, KeyCode.F10, DefaultCaptureModeKey);
             PlayerPrefs.SetInt(HotkeyDefaultProfileVersionKey, HotkeyDefaultProfileVersion);
         }
@@ -331,16 +352,34 @@ namespace PuckReplayMod
             this.MarkerHotkey = this.MarkerHotkey ?? ReplayHotkey.FromKey(this.MarkerKey);
             this.ToggleStatusBadgeHotkey = this.ToggleStatusBadgeHotkey ?? ReplayHotkey.FromKey(this.ToggleStatusBadgeKey);
             this.ToggleReplayTimeHotkey = this.ToggleReplayTimeHotkey ?? ReplayHotkey.FromKey(this.ToggleReplayTimeKey);
-            this.PlaybackUiInputHotkey = this.PlaybackUiInputHotkey ?? ReplayHotkey.FromKey(this.PlaybackUiInputKey);
             this.CaptureModeHotkey = this.CaptureModeHotkey ?? ReplayHotkey.FromKey(this.CaptureModeKey);
+            this.ScreenshotHotkey = this.ScreenshotHotkey ?? ReplayHotkey.FromKey(this.ScreenshotKey);
 
             this.ManualRecordingKey = this.ManualRecordingHotkey.Key;
             this.InstantReplayKey = this.InstantReplayHotkey.Key;
             this.MarkerKey = this.MarkerHotkey.Key;
             this.ToggleStatusBadgeKey = this.ToggleStatusBadgeHotkey.Key;
             this.ToggleReplayTimeKey = this.ToggleReplayTimeHotkey.Key;
-            this.PlaybackUiInputKey = this.PlaybackUiInputHotkey.Key;
             this.CaptureModeKey = this.CaptureModeHotkey.Key;
+            this.ScreenshotKey = this.ScreenshotHotkey.Key;
+        }
+
+        public static string NormalizePhlLibrarySeason(string value)
+        {
+            if (string.Equals(value, ReplayModConstants.PhlLibrarySeasonS4, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(value, "4", StringComparison.OrdinalIgnoreCase))
+            {
+                return ReplayModConstants.PhlLibrarySeasonS4;
+            }
+
+            return ReplayModConstants.PhlLibrarySeasonS5;
+        }
+
+        public static int PhlLibrarySeasonNumber(string value)
+        {
+            return string.Equals(NormalizePhlLibrarySeason(value), ReplayModConstants.PhlLibrarySeasonS4, StringComparison.Ordinal)
+                ? 4
+                : 5;
         }
     }
 }

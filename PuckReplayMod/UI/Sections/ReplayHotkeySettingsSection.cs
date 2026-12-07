@@ -7,6 +7,13 @@ namespace PuckReplayMod
 {
     internal static class ReplayHotkeySettingsSection
     {
+        /// <summary>True while a bind chip is waiting for a key. Blocks other hotkey polls.</summary>
+        internal static bool IsListening { get; private set; }
+
+        private static Button listeningButton;
+        private static EventCallback<KeyDownEvent> listeningCallback;
+        private static Action listeningRestore;
+
         public static void Create(ReplayModUiService ui, VisualElement parent)
         {
             parent.Add(ReplayUiTools.CreateSectionTitle("Hotkeys"));
@@ -22,6 +29,7 @@ namespace PuckReplayMod
                 ui,
                 warningPanel,
                 "Start/stop recording",
+                "Start/stop recording",
                 "Press this while in a match to manually start or stop recording.",
                 ui.Settings.ManualRecordingHotkey,
                 delegate(ReplayHotkey value)
@@ -33,6 +41,7 @@ namespace PuckReplayMod
             parent.Add(CreateKeybindRow(
                 ui,
                 warningPanel,
+                "Save instant replay",
                 "Save instant replay",
                 "Press this while Instant Replay is buffering to save the recent window as a normal replay file.",
                 ui.Settings.InstantReplayHotkey,
@@ -46,6 +55,7 @@ namespace PuckReplayMod
                 ui,
                 warningPanel,
                 "Add marker",
+                "Add marker",
                 "Press this while recording to mark an important moment for later playback/editor tools.",
                 ui.Settings.MarkerHotkey,
                 delegate(ReplayHotkey value)
@@ -55,37 +65,12 @@ namespace PuckReplayMod
             }));
 
             parent.Add(ReplayUiTools.CreateSeparator());
-            parent.Add(ReplayUiTools.CreateHeader("Playback Controls"));
-
-            parent.Add(CreateKeybindRow(
-                ui,
-                warningPanel,
-                "Playback controls focus",
-                "While watching a replay, this switches the mouse between camera look and clicking playback controls. Movement keys still move the observer.",
-                ui.Settings.PlaybackUiInputHotkey,
-                delegate(ReplayHotkey value)
-            {
-                ui.Settings.PlaybackUiInputHotkey = value;
-                ui.SaveSettings();
-            }));
-
-            parent.Add(ReplayUiTools.CreateDropdownRow(
-                "UI input behavior",
-                "Toggle keeps controls active until you press the key again. Hold only activates controls while the key is held.",
-                FormatPlaybackUiInputMode(ui.Settings.PlaybackUiInputMode),
-                GetPlaybackUiInputModeChoices(),
-                delegate(string value)
-            {
-                ui.Settings.PlaybackUiInputMode = ParsePlaybackUiInputMode(value);
-                ui.SaveSettings();
-            }));
-
-            parent.Add(ReplayUiTools.CreateSeparator());
             parent.Add(ReplayUiTools.CreateHeader("Display"));
 
             parent.Add(CreateKeybindRow(
                 ui,
                 warningPanel,
+                "Toggle capture mode",
                 "Toggle capture mode",
                 "Press this while watching a replay to hide or restore the UI elements selected in the Playback section.",
                 ui.Settings.CaptureModeHotkey,
@@ -98,6 +83,20 @@ namespace PuckReplayMod
             parent.Add(CreateKeybindRow(
                 ui,
                 warningPanel,
+                "Screenshot / upload photo",
+                "Screenshot / upload photo",
+                "While watching a replay, captures the current view and uploads it to phlstats.com/photos (tags players in frame).",
+                ui.Settings.ScreenshotHotkey,
+                delegate(ReplayHotkey value)
+            {
+                ui.Settings.ScreenshotHotkey = value;
+                ui.SaveSettings();
+            }));
+
+            parent.Add(CreateKeybindRow(
+                ui,
+                warningPanel,
+                "Toggle status badge",
                 "Toggle status badge",
                 "Press this to quickly show or hide the Replay Mod status badge.",
                 ui.Settings.ToggleStatusBadgeHotkey,
@@ -111,6 +110,7 @@ namespace PuckReplayMod
                 ui,
                 warningPanel,
                 "Toggle replay time",
+                "Toggle replay time",
                 "Press this to quickly show or hide the replay time display while watching a replay.",
                 ui.Settings.ToggleReplayTimeHotkey,
                 delegate(ReplayHotkey value)
@@ -120,42 +120,126 @@ namespace PuckReplayMod
             }));
         }
 
-        private static VisualElement CreateKeybindRow(
+        internal static VisualElement CreateWarningPanel()
+        {
+            VisualElement panel = new VisualElement();
+            panel.style.display = DisplayStyle.None;
+            panel.style.backgroundColor = new Color(0.55f, 0.10f, 0.06f, 0.95f);
+            panel.style.marginTop = 8f;
+            panel.style.marginBottom = 8f;
+            panel.style.paddingLeft = 10f;
+            panel.style.paddingRight = 10f;
+            panel.style.paddingTop = 8f;
+            panel.style.paddingBottom = 8f;
+
+            Label label = ReplayUiTools.CreateConfigurationLabel(string.Empty);
+            label.name = "PuckReplayModHotkeyWarningLabel";
+            label.style.color = Color.white;
+            label.style.fontSize = 13f;
+            label.style.whiteSpace = WhiteSpace.Normal;
+            panel.Add(label);
+            return panel;
+        }
+
+        /// <summary>
+        /// Settings-style row: label | modifier dropdown + 100×32 bind chip.
+        /// <paramref name="actionName"/> must match <see cref="GetHotkeyActions"/> for conflict checks.
+        /// </summary>
+        internal static VisualElement CreateKeybindRow(
             ReplayModUiService ui,
             VisualElement warningPanel,
+            string actionName,
             string labelText,
             string tooltip,
             ReplayHotkey currentHotkey,
             Action<ReplayHotkey> onChanged)
         {
-            ReplayHotkey activeHotkey = currentHotkey != null ? currentHotkey.Clone() : ReplayHotkey.FromKey(KeyCode.None);
             VisualElement row = ReplayUiTools.CreateConfigurationRow();
             ReplayUiTools.AttachHoverTooltip(row, tooltip);
             row.tooltip = tooltip ?? string.Empty;
             row.Add(ReplayUiTools.CreateConfigurationLabel(labelText, tooltip));
+            row.Add(CreateHotkeyControls(ui, warningPanel, actionName, tooltip, currentHotkey, onChanged));
+            return row;
+        }
+
+        /// <summary>
+        /// Compact help-overlay row: description | modifier + bind chip (same capture path as Hotkeys tab).
+        /// </summary>
+        internal static VisualElement CreateHelpKeybindRow(
+            ReplayModUiService ui,
+            VisualElement warningPanel,
+            string actionName,
+            string description,
+            string tooltip,
+            ReplayHotkey currentHotkey,
+            Action<ReplayHotkey> onChanged)
+        {
+            VisualElement row = new VisualElement();
+            row.style.flexDirection = FlexDirection.Row;
+            row.style.alignItems = Align.Center;
+            row.style.minHeight = 36f;
+            row.style.marginBottom = 4f;
+            row.style.paddingLeft = 8f;
+            row.style.paddingRight = 8f;
+            row.style.paddingTop = 4f;
+            row.style.paddingBottom = 4f;
+            row.style.backgroundColor = new Color(61f / 255f, 61f / 255f, 61f / 255f, 1f);
+            ReplayUiTools.AttachHoverTooltip(row, tooltip);
+            row.tooltip = tooltip ?? string.Empty;
+
+            Label descLabel = new Label(description);
+            descLabel.style.flexGrow = 1f;
+            descLabel.style.flexShrink = 1f;
+            descLabel.style.marginRight = 8f;
+            descLabel.style.color = ReplayUiTools.BodyTextColor;
+            descLabel.style.fontSize = 12f;
+            descLabel.style.unityTextAlign = TextAnchor.MiddleLeft;
+            descLabel.style.whiteSpace = WhiteSpace.Normal;
+            row.Add(descLabel);
+
+            VisualElement controls = CreateHotkeyControls(ui, warningPanel, actionName, tooltip, currentHotkey, onChanged);
+            controls.style.width = StyleKeyword.Auto;
+            controls.style.minWidth = StyleKeyword.Auto;
+            controls.style.maxWidth = StyleKeyword.None;
+            row.Add(controls);
+            return row;
+        }
+
+        internal static VisualElement CreateHotkeyControls(
+            ReplayModUiService ui,
+            VisualElement warningPanel,
+            string actionName,
+            string tooltip,
+            ReplayHotkey currentHotkey,
+            Action<ReplayHotkey> onChanged)
+        {
+            ReplayHotkey activeHotkey = currentHotkey != null ? currentHotkey.Clone() : ReplayHotkey.FromKey(KeyCode.None);
 
             VisualElement controls = new VisualElement();
             controls.style.flexDirection = FlexDirection.Row;
             controls.style.alignItems = Align.Center;
-            controls.style.width = 308f;
-            controls.style.minWidth = 308f;
-            controls.style.maxWidth = 308f;
+            controls.style.flexShrink = 0f;
+            controls.style.width = 248f;
+            controls.style.minWidth = 248f;
+            controls.style.maxWidth = 248f;
 
             PopupField<string> modifierDropdown = ReplayUiTools.CreateDropdown(GetModifierChoices(), activeHotkey.FormatModifiers(), delegate(string value) { });
             modifierDropdown.tooltip = "Choose whether this hotkey requires Ctrl, Alt, Shift, or no modifier.";
-            modifierDropdown.style.width = 138f;
-            modifierDropdown.style.minWidth = 138f;
-            modifierDropdown.style.maxWidth = 138f;
+            modifierDropdown.style.width = 140f;
+            modifierDropdown.style.minWidth = 140f;
+            modifierDropdown.style.maxWidth = 140f;
             modifierDropdown.style.marginRight = 8f;
 
+            // Guide: bind chips are fixed 100×32; listening label "Press a key…"
             Button keyButton = ReplayUiTools.CreateButton(ReplayHotkey.FormatKey(activeHotkey.Key), null);
-            keyButton.tooltip = (tooltip ?? string.Empty) + " Click, then press the primary key. Use the modifier dropdown for Ctrl, Alt, or Shift.";
-            keyButton.style.width = 162f;
-            keyButton.style.minWidth = 162f;
-            keyButton.style.maxWidth = 162f;
+            keyButton.tooltip = (tooltip ?? string.Empty) + " Click, then press the primary key. Escape cancels. Click again to cancel.";
+            keyButton.style.width = 100f;
+            keyButton.style.minWidth = 100f;
+            keyButton.style.maxWidth = 100f;
             keyButton.style.height = 32f;
             keyButton.style.minHeight = 32f;
             keyButton.style.maxHeight = 32f;
+            keyButton.style.fontSize = 14f;
             keyButton.userData = activeHotkey.Clone();
 
             Action restoreControls = delegate
@@ -169,15 +253,15 @@ namespace PuckReplayMod
             {
                 if (candidate == null || candidate.Key == KeyCode.None)
                 {
-                    ShowWarning(warningPanel, labelText + " needs a primary key.");
+                    ShowWarning(warningPanel, actionName + " needs a primary key.");
                     restoreControls();
                     return false;
                 }
 
                 string conflictName;
-                if (FindHotkeyConflict(ui.Settings, labelText, candidate, out conflictName))
+                if (FindHotkeyConflict(ui.Settings, actionName, candidate, out conflictName))
                 {
-                    ShowWarning(warningPanel, labelText + " cannot use " + candidate.Format() + " because " + conflictName + " already uses it.");
+                    ShowWarning(warningPanel, actionName + " cannot use " + candidate.Format() + " because " + conflictName + " already uses it.");
                     restoreControls();
                     return false;
                 }
@@ -205,17 +289,28 @@ namespace PuckReplayMod
 
             controls.Add(modifierDropdown);
             controls.Add(keyButton);
-            row.Add(controls);
-            return row;
+            return controls;
         }
 
         private static void BeginKeyCapture(Button button, ReplayHotkey activeHotkey, Func<ReplayHotkey, bool> tryApply, Action restoreControls)
         {
-            button.text = "Press key...";
+            if (IsListening)
+            {
+                if (button == listeningButton)
+                {
+                    CancelListening();
+                }
+
+                return;
+            }
+
+            IsListening = true;
+            listeningButton = button;
+            listeningRestore = restoreControls;
+            button.text = "Press a key…";
             button.Focus();
 
-            EventCallback<KeyDownEvent> callback = null;
-            callback = delegate(KeyDownEvent evt)
+            listeningCallback = delegate(KeyDownEvent evt)
             {
                 if (evt.keyCode == KeyCode.None)
                 {
@@ -224,19 +319,47 @@ namespace PuckReplayMod
 
                 if (evt.keyCode == KeyCode.Escape)
                 {
-                    restoreControls();
-                    button.UnregisterCallback(callback);
+                    CancelListening();
                     evt.StopPropagation();
                     return;
                 }
 
                 ReplayHotkey candidate = activeHotkey.WithKey(evt.keyCode);
                 tryApply(candidate);
-                button.UnregisterCallback(callback);
+                ClearListeningState(button);
                 evt.StopPropagation();
             };
 
-            button.RegisterCallback(callback);
+            button.RegisterCallback(listeningCallback);
+        }
+
+        internal static void CancelListening()
+        {
+            if (!IsListening)
+            {
+                return;
+            }
+
+            Action restore = listeningRestore;
+            Button button = listeningButton;
+            ClearListeningState(button);
+            if (restore != null)
+            {
+                restore();
+            }
+        }
+
+        private static void ClearListeningState(Button button)
+        {
+            if (button != null && listeningCallback != null)
+            {
+                button.UnregisterCallback(listeningCallback);
+            }
+
+            IsListening = false;
+            listeningButton = null;
+            listeningCallback = null;
+            listeningRestore = null;
         }
 
         private static List<string> GetModifierChoices()
@@ -288,32 +411,11 @@ namespace PuckReplayMod
                 new HotkeyAction("Start/stop recording", settings.ManualRecordingHotkey),
                 new HotkeyAction("Save instant replay", settings.InstantReplayHotkey),
                 new HotkeyAction("Add marker", settings.MarkerHotkey),
-                new HotkeyAction("Playback controls focus", settings.PlaybackUiInputHotkey),
                 new HotkeyAction("Toggle capture mode", settings.CaptureModeHotkey),
+                new HotkeyAction("Screenshot / upload photo", settings.ScreenshotHotkey),
                 new HotkeyAction("Toggle status badge", settings.ToggleStatusBadgeHotkey),
                 new HotkeyAction("Toggle replay time", settings.ToggleReplayTimeHotkey)
             };
-        }
-
-        private static VisualElement CreateWarningPanel()
-        {
-            VisualElement panel = new VisualElement();
-            panel.style.display = DisplayStyle.None;
-            panel.style.backgroundColor = new Color(0.55f, 0.10f, 0.06f, 0.95f);
-            panel.style.marginTop = 8f;
-            panel.style.marginBottom = 8f;
-            panel.style.paddingLeft = 10f;
-            panel.style.paddingRight = 10f;
-            panel.style.paddingTop = 8f;
-            panel.style.paddingBottom = 8f;
-
-            Label label = ReplayUiTools.CreateConfigurationLabel(string.Empty);
-            label.name = "PuckReplayModHotkeyWarningLabel";
-            label.style.color = Color.white;
-            label.style.fontSize = 13f;
-            label.style.whiteSpace = WhiteSpace.Normal;
-            panel.Add(label);
-            return panel;
         }
 
         private static void ShowWarning(VisualElement panel, string message)
@@ -338,25 +440,6 @@ namespace PuckReplayMod
             {
                 panel.style.display = DisplayStyle.None;
             }
-        }
-
-        private static List<string> GetPlaybackUiInputModeChoices()
-        {
-            return new List<string>
-            {
-                "Toggle",
-                "Hold"
-            };
-        }
-
-        private static string FormatPlaybackUiInputMode(ReplayPlaybackUiInputMode mode)
-        {
-            return mode == ReplayPlaybackUiInputMode.Hold ? "Hold" : "Toggle";
-        }
-
-        private static ReplayPlaybackUiInputMode ParsePlaybackUiInputMode(string value)
-        {
-            return string.Equals(value, "Hold", StringComparison.OrdinalIgnoreCase) ? ReplayPlaybackUiInputMode.Hold : ReplayPlaybackUiInputMode.Toggle;
         }
 
         private class HotkeyAction

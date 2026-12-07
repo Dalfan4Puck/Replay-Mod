@@ -35,8 +35,8 @@ namespace PuckReplayMod
             ReplayModLog.Info("Server runtime initialized. Environment: " + ReplayRuntimeEnvironment.Describe());
             ReplayModLog.Info("Server replay storage root: " + this.storage.RootDirectory);
             ReplayModLog.Info("Server settings loaded from " + this.Settings.FilePath + ": " + this.Settings.Describe());
-            EventManager.AddEventListener("Event_Server_OnServerStarted", this.Event_Server_OnServerStarted);
-            EventManager.AddEventListener("Event_Server_OnServerStopped", this.Event_Server_OnServerStopped);
+            LegacyEvents.Add("Event_Server_OnServerStarted", this.Event_Server_OnServerStarted);
+            LegacyEvents.Add("Event_Server_OnServerStopped", this.Event_Server_OnServerStopped);
         }
 
         public void Tick(float deltaTime)
@@ -54,8 +54,8 @@ namespace PuckReplayMod
                 return;
             }
 
-            EventManager.RemoveEventListener("Event_Server_OnServerStarted", this.Event_Server_OnServerStarted);
-            EventManager.RemoveEventListener("Event_Server_OnServerStopped", this.Event_Server_OnServerStopped);
+            LegacyEvents.Remove("Event_Server_OnServerStarted", this.Event_Server_OnServerStarted);
+            LegacyEvents.Remove("Event_Server_OnServerStopped", this.Event_Server_OnServerStopped);
             if (this.commandService != null)
             {
                 this.commandService.Dispose();

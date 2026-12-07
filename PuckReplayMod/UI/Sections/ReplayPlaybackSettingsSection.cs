@@ -9,6 +9,18 @@ namespace PuckReplayMod
             parent.Add(ReplayUiTools.CreateSectionTitle("Playback"));
             parent.Add(ReplayUiTools.CreateNote("Tune how saved replays behave while you are watching them."));
 
+            parent.Add(ReplayUiTools.CreateHeader("PHL Library"));
+            parent.Add(ReplayUiTools.CreateToggleRow(
+                "Auto-delete PHL downloads after watching",
+                "Downloads PHL replays to a temp file, plays them, then deletes the file when playback ends so nothing stays in your Local library.",
+                ui.Settings.PhlAutoDeleteAfterPlayback,
+                delegate(bool value)
+                {
+                    ui.Settings.PhlAutoDeleteAfterPlayback = value;
+                    ui.SaveSettings();
+                }));
+
+            parent.Add(ReplayUiTools.CreateSeparator());
             parent.Add(ReplayUiTools.CreateHeader("Chat"));
 
             parent.Add(ReplayUiTools.CreateToggleRow("Show recorded chat", "Replays chat messages captured in the replay file into the normal in-game chat UI during playback.", ui.Settings.ShowReplayChat, delegate(bool value)
@@ -34,6 +46,18 @@ namespace PuckReplayMod
 
             parent.Add(ReplayUiTools.CreateSeparator());
             parent.Add(ReplayUiTools.CreateHeader("Camera"));
+
+            parent.Add(ReplayUiTools.CreateFloatSliderRow(
+                "Camera pan sensitivity",
+                "How fast the free camera turns while holding RMB and dragging during replay playback. Independent of your in-game look sensitivity.",
+                ui.Settings.PlaybackLmbDragLookSensitivity,
+                0.1f,
+                2f,
+                delegate(float value)
+                {
+                    ui.Settings.PlaybackLmbDragLookSensitivity = UnityEngine.Mathf.Clamp(value, 0.1f, 2f);
+                    ui.SaveSettings();
+                }));
 
             parent.Add(ReplayUiTools.CreateFloatSliderRow("3rd person camera distance", "How far the replay camera sits behind the selected player in 3rd person POV.", ui.Settings.PlaybackThirdPersonCameraDistance, 1.5f, 12f, delegate(float value)
             {

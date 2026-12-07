@@ -15,15 +15,23 @@ namespace PuckReplayMod
         private readonly ReplayServerSettings settings;
         private readonly ReplayStorageService storage;
         private readonly List<Task<ReplaySaveResult>> pendingSaveTasks = new List<Task<ReplaySaveResult>>();
-        private readonly HashSet<ulong> knownPlayers = new HashSet<ulong>();
-        private readonly HashSet<ulong> knownBodies = new HashSet<ulong>();
-        private readonly HashSet<ulong> knownSticks = new HashSet<ulong>();
-        private readonly HashSet<ulong> knownPucks = new HashSet<ulong>();
         private readonly List<PuckContactPayload> pendingContacts = new List<PuckContactPayload>(8);
         private readonly List<PuckCarrierPayload> pendingCarriers = new List<PuckCarrierPayload>(4);
 
+        // Known/current entity sets are swapped by reference at the end of each lifecycle diff,
+        // so they are intentionally not readonly. Both halves must be cleared when state resets.
+        private HashSet<ulong> knownPlayers = new HashSet<ulong>();
+        private HashSet<ulong> knownBodies = new HashSet<ulong>();
+        private HashSet<ulong> knownSticks = new HashSet<ulong>();
+        private HashSet<ulong> knownPucks = new HashSet<ulong>();
+        private HashSet<ulong> currentPlayers = new HashSet<ulong>();
+        private HashSet<ulong> currentBodies = new HashSet<ulong>();
+        private HashSet<ulong> currentSticks = new HashSet<ulong>();
+        private HashSet<ulong> currentPucks = new HashSet<ulong>();
+
         private ReplaySessionData currentSession;
         private ReplayChunkedRecordingWriter currentWriter;
+        private GameStatePayload lastWrittenGameState;
         private float captureAccumulator;
         private int currentTick;
         private int currentEventCount;
@@ -59,8 +67,8 @@ namespace PuckReplayMod
                 return;
             }
 
-            EventManager.AddEventListener("Event_Everyone_OnGameStateChanged", this.Event_Everyone_OnGameStateChanged);
-            EventManager.AddEventListener("Event_Everyone_OnGoalScored", this.Event_Everyone_OnGoalScored);
+            LegacyEvents.Add("Event_Everyone_OnGameStateChanged", this.Event_Everyone_OnGameStateChanged);
+            LegacyEvents.Add("Event_Everyone_OnGoalScored", this.Event_Everyone_OnGoalScored);
             this.initialized = true;
             ReplayModLog.Info("Server replay recorder initialized.");
         }
@@ -120,10 +128,8 @@ namespace PuckReplayMod
             this.currentEventCount = 0;
             this.captureAccumulator = 0f;
             this.streamingWriteFailureLogged = false;
-            this.knownPlayers.Clear();
-            this.knownBodies.Clear();
-            this.knownSticks.Clear();
-            this.knownPucks.Clear();
+            this.lastWrittenGameState = null;
+            this.ClearEntitySets();
 
             try
             {
@@ -140,7 +146,7 @@ namespace PuckReplayMod
                 return false;
             }
 
-            InitialSnapshotPayload initialSnapshot = this.BuildInitialSnapshot();
+            InitialSnapshotPayload initialSnapshot = this.BuildInitialSnapshot(this.GetPlayers(), this.GetPucks());
             this.RecordEvent("InitialSnapshot", initialSnapshot);
             this.RecordScoreboardSnapshot();
             this.RecordKeyframe(initialSnapshot);
@@ -188,10 +194,8 @@ namespace PuckReplayMod
             this.currentTick = 0;
             this.currentEventCount = 0;
             this.nextKeyframeTick = 0;
-            this.knownPlayers.Clear();
-            this.knownBodies.Clear();
-            this.knownSticks.Clear();
-            this.knownPucks.Clear();
+            this.lastWrittenGameState = null;
+            this.ClearEntitySets();
 
             if (writer == null)
             {
@@ -224,8 +228,8 @@ namespace PuckReplayMod
         {
             if (this.initialized)
             {
-                EventManager.RemoveEventListener("Event_Everyone_OnGameStateChanged", this.Event_Everyone_OnGameStateChanged);
-                EventManager.RemoveEventListener("Event_Everyone_OnGoalScored", this.Event_Everyone_OnGoalScored);
+                LegacyEvents.Remove("Event_Everyone_OnGameStateChanged", this.Event_Everyone_OnGameStateChanged);
+                LegacyEvents.Remove("Event_Everyone_OnGoalScored", this.Event_Everyone_OnGoalScored);
                 this.initialized = false;
             }
 
@@ -318,7 +322,7 @@ namespace PuckReplayMod
 
             if (newGameState.Phase == GamePhase.GameOver)
             {
-                this.RecordEvent("GameState", BuildGameStatePayload(newGameState));
+                this.RecordGameStateIfChanged(BuildGameStatePayload(newGameState), true);
                 this.RecordScoreboardSnapshot();
                 if (this.StopRecording("game over"))
                 {
@@ -335,7 +339,7 @@ namespace PuckReplayMod
 
             int minimumLengthSeconds = Math.Max(0, this.settings.EndRecordingOnGameEnd.MinimumReplayTimeSeconds);
             bool willSave = minimumLengthSeconds <= 0 || this.ElapsedSeconds >= minimumLengthSeconds;
-            this.RecordEvent("GameState", BuildGameStatePayload(newGameState));
+            this.RecordGameStateIfChanged(BuildGameStatePayload(newGameState), true);
             this.RecordScoreboardSnapshot();
             if (this.StopRecording("game restarted before game over", minimumLengthSeconds))
             {
@@ -422,22 +426,26 @@ namespace PuckReplayMod
             List<Puck> pucks = this.GetPucks();
 
             this.RecordLifecycleDiffs(players, pucks);
-            this.RecordEvent("GameState", this.BuildGameState());
+            this.RecordGameStateIfChanged(this.BuildGameState(), false);
             this.RecordTransformFrame(players, pucks);
 
             if (this.nextKeyframeTick > 0 && this.currentTick >= this.nextKeyframeTick)
             {
-                this.RecordKeyframe(this.BuildInitialSnapshot());
+                this.RecordKeyframe(this.BuildInitialSnapshot(players, pucks));
                 this.nextKeyframeTick += Math.Max(1, this.currentSession.Header.TickRate * KeyframeIntervalSeconds);
             }
         }
 
         private void RecordLifecycleDiffs(List<Player> players, List<Puck> pucks)
         {
-            HashSet<ulong> currentPlayers = new HashSet<ulong>();
-            HashSet<ulong> currentBodies = new HashSet<ulong>();
-            HashSet<ulong> currentSticks = new HashSet<ulong>();
-            HashSet<ulong> currentPucks = new HashSet<ulong>();
+            HashSet<ulong> currentPlayers = this.currentPlayers;
+            HashSet<ulong> currentBodies = this.currentBodies;
+            HashSet<ulong> currentSticks = this.currentSticks;
+            HashSet<ulong> currentPucks = this.currentPucks;
+            currentPlayers.Clear();
+            currentBodies.Clear();
+            currentSticks.Clear();
+            currentPucks.Clear();
 
             foreach (Player player in players)
             {
@@ -493,10 +501,12 @@ namespace PuckReplayMod
             this.RecordRemovedEntities(this.knownPlayers, currentPlayers, "PlayerDespawned");
             this.RecordRemovedEntities(this.knownPucks, currentPucks, "PuckDespawned");
 
-            this.ReplaceSet(this.knownPlayers, currentPlayers);
-            this.ReplaceSet(this.knownBodies, currentBodies);
-            this.ReplaceSet(this.knownSticks, currentSticks);
-            this.ReplaceSet(this.knownPucks, currentPucks);
+            // Swap references instead of copying elements: the current sets become the known sets
+            // and the old known sets are reused as scratch space on the next call.
+            SwapSets(ref this.knownPlayers, ref this.currentPlayers);
+            SwapSets(ref this.knownBodies, ref this.currentBodies);
+            SwapSets(ref this.knownSticks, ref this.currentSticks);
+            SwapSets(ref this.knownPucks, ref this.currentPucks);
         }
 
         private void RecordRemovedEntities(HashSet<ulong> oldSet, HashSet<ulong> currentSet, string eventType)
@@ -586,10 +596,8 @@ namespace PuckReplayMod
             }
         }
 
-        private InitialSnapshotPayload BuildInitialSnapshot()
+        private InitialSnapshotPayload BuildInitialSnapshot(List<Player> players, List<Puck> pucks)
         {
-            List<Player> players = this.GetPlayers();
-            List<Puck> pucks = this.GetPucks();
             InitialSnapshotPayload snapshot = new InitialSnapshotPayload(players.Count, pucks.Count, players.Count)
             {
                 GameState = this.BuildGameState()
@@ -643,7 +651,7 @@ namespace PuckReplayMod
                 Rotation = QuaternionDto.From(pose.Rotation),
                 LinearVelocity = Vector3Dto.From(pose.LinearVelocity),
                 AngularVelocity = Vector3Dto.From(pose.AngularVelocity),
-                HasFallen = playerBody.HasFallen.Value,
+                HasFallen = playerBody.HasFallen,
                 Player = this.BuildPlayerSnapshot(playerBody.Player)
             };
         }
@@ -658,14 +666,14 @@ namespace PuckReplayMod
                 Rotation = QuaternionDto.From(pose.Rotation),
                 LinearVelocity = Vector3Dto.From(pose.LinearVelocity),
                 AngularVelocity = Vector3Dto.From(pose.AngularVelocity),
-                Stamina = playerBody.Stamina.Value,
-                Speed = playerBody.Speed.Value,
-                IsSprinting = playerBody.IsSprinting.Value,
-                IsSliding = playerBody.IsSliding.Value,
-                IsStopping = playerBody.IsStopping.Value,
-                IsExtendedLeft = playerBody.IsExtendedLeft.Value,
-                IsExtendedRight = playerBody.IsExtendedRight.Value,
-                HasFallen = playerBody.HasFallen.Value
+                Stamina = playerBody.Stamina,
+                Speed = playerBody.Speed,
+                IsSprinting = playerBody.IsSprinting,
+                IsSliding = playerBody.IsSliding,
+                IsStopping = playerBody.IsStopping,
+                IsExtendedLeft = playerBody.IsExtendedLeft,
+                IsExtendedRight = playerBody.IsExtendedRight,
+                HasFallen = playerBody.HasFallen
             };
             ReplayGoaliePadCapture.CaptureInto(playerBody, payload);
             return payload;
@@ -747,20 +755,20 @@ namespace PuckReplayMod
             return new PlayerSnapshotPayload
             {
                 OwnerClientId = player.OwnerClientId,
-                SteamId = player.SteamId.Value.ToString(),
-                Username = player.Username.Value.ToString(),
-                Number = player.Number.Value,
-                Goals = player.Goals.Value,
-                Assists = player.Assists.Value,
-                PatreonLevel = player.PatreonLevel.Value,
-                AdminLevel = player.AdminLevel.Value,
+                SteamId = player.SteamId.ToString(),
+                Username = player.Username.ToString(),
+                Number = player.Number,
+                Goals = player.Goals,
+                Assists = player.Assists,
+                PatreonLevel = player.SupporterLevel,
+                AdminLevel = player.AdminLevel,
                 Phase = player.Phase.ToString(),
                 Team = player.Team.ToString(),
                 Role = player.Role.ToString(),
-                Handedness = player.Handedness.Value.ToString(),
+                Handedness = player.Handedness.ToString(),
                 PositionName = positionName,
-                IsMuted = player.IsMuted.Value,
-                Customization = BuildCustomizationSnapshot(player.CustomizationState.Value)
+                IsMuted = player.IsMuted,
+                Customization = BuildCustomizationSnapshot(player.CustomizationState)
             };
         }
 
@@ -863,8 +871,8 @@ namespace PuckReplayMod
 
         private void GetProjectedScoreAfterGoal(PlayerTeam byTeam, out int blueScore, out int redScore)
         {
-            GameManager gameManager = NetworkBehaviourSingleton<GameManager>.Instance;
-            if (gameManager == null || gameManager.GameState == null)
+            GameManager gameManager = PuckRefs.Find<GameManager>();
+            if (gameManager == null)
             {
                 blueScore = 0;
                 redScore = 0;
@@ -890,13 +898,13 @@ namespace PuckReplayMod
 
         private GameStatePayload BuildGameState()
         {
-            GameManager gameManager = NetworkBehaviourSingleton<GameManager>.Instance;
-            if (gameManager == null || gameManager.GameState == null)
+            GameManager gameManager = PuckRefs.Find<GameManager>();
+            if (gameManager == null)
             {
                 return new GameStatePayload();
             }
 
-            return BuildGameStatePayload(gameManager.GameState.Value);
+            return BuildGameStatePayload(PuckRefs.ReadGameState(gameManager));
         }
 
         private static GameStatePayload BuildGameStatePayload(GameState gameState)
@@ -912,15 +920,46 @@ namespace PuckReplayMod
             };
         }
 
+        private void RecordGameStateIfChanged(GameStatePayload payload, bool force)
+        {
+            if (payload == null || !this.IsRecording)
+            {
+                return;
+            }
+
+            if (!force && GameStatePayloadEquals(this.lastWrittenGameState, payload))
+            {
+                return;
+            }
+
+            this.RecordEvent("GameState", payload);
+            this.lastWrittenGameState = payload;
+        }
+
+        private static bool GameStatePayloadEquals(GameStatePayload left, GameStatePayload right)
+        {
+            if (left == null || right == null)
+            {
+                return false;
+            }
+
+            return string.Equals(left.Phase, right.Phase, StringComparison.Ordinal) &&
+                left.Tick == right.Tick &&
+                left.Period == right.Period &&
+                left.BlueScore == right.BlueScore &&
+                left.RedScore == right.RedScore &&
+                left.IsOvertime == right.IsOvertime;
+        }
+
         private void RecordScoreboardSnapshot()
         {
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
             if (playerManager == null)
             {
                 return;
             }
 
-            List<Player> players = playerManager.GetPlayers(false);
+            List<Player> players = new List<Player>(PlayerRegistry.GetPlayers(false));
             ScoreboardSnapshotPayload snapshot = new ScoreboardSnapshotPayload(players.Count);
             foreach (Player player in players)
             {
@@ -977,8 +1016,8 @@ namespace PuckReplayMod
 
         private List<Player> GetPlayers()
         {
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
-            return playerManager != null ? playerManager.GetPlayers(false) : new List<Player>();
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
+            return playerManager != null ? new List<Player>(PlayerRegistry.GetPlayers(false)) : new List<Player>();
         }
 
         private int CountConnectedPlayers()
@@ -987,7 +1026,7 @@ namespace PuckReplayMod
             int count = 0;
             for (int i = 0; i < players.Count; i++)
             {
-                if (!this.ShouldSkipPlayer(players[i]) && players[i].OwnerClientId < BotManager.BotClientIdBase)
+                if (!this.ShouldSkipPlayer(players[i]) && !players[i].IsBot)
                 {
                     count++;
                 }
@@ -998,8 +1037,8 @@ namespace PuckReplayMod
 
         private List<Puck> GetPucks()
         {
-            PuckManager puckManager = MonoBehaviourSingleton<PuckManager>.Instance;
-            return puckManager != null ? puckManager.GetPucks(false) : new List<Puck>();
+            PuckManager puckManager = PuckRefs.Find<PuckManager>();
+            return puckManager != null ? new List<Puck>(PuckRegistry.GetPucks(false)) : new List<Puck>();
         }
 
         private bool ShouldSkipPlayer(Player player)
@@ -1007,7 +1046,7 @@ namespace PuckReplayMod
             return player == null ||
                 player.NetworkObject == null ||
                 !player.NetworkObject.IsSpawned ||
-                (player.IsReplay != null && player.IsReplay.Value);
+                (player.IsReplay);
         }
 
         private bool ShouldSkipPuck(Puck puck)
@@ -1015,7 +1054,7 @@ namespace PuckReplayMod
             return puck == null ||
                 puck.NetworkObject == null ||
                 !puck.NetworkObject.IsSpawned ||
-                (puck.IsReplay != null && puck.IsReplay.Value);
+                (puck.IsReplay);
         }
 
         private static bool IsInterruptedGameBoundary(GamePhase oldPhase, GamePhase newPhase)
@@ -1036,10 +1075,7 @@ namespace PuckReplayMod
 
         private void ResetKnownState(InitialSnapshotPayload snapshot)
         {
-            this.knownPlayers.Clear();
-            this.knownBodies.Clear();
-            this.knownSticks.Clear();
-            this.knownPucks.Clear();
+            this.ClearEntitySets();
 
             if (snapshot == null)
             {
@@ -1067,18 +1103,28 @@ namespace PuckReplayMod
             }
         }
 
-        private void ReplaceSet(HashSet<ulong> target, HashSet<ulong> source)
+        private void ClearEntitySets()
         {
-            target.Clear();
-            foreach (ulong value in source)
-            {
-                target.Add(value);
-            }
+            this.knownPlayers.Clear();
+            this.knownBodies.Clear();
+            this.knownSticks.Clear();
+            this.knownPucks.Clear();
+            this.currentPlayers.Clear();
+            this.currentBodies.Clear();
+            this.currentSticks.Clear();
+            this.currentPucks.Clear();
+        }
+
+        private static void SwapSets(ref HashSet<ulong> left, ref HashSet<ulong> right)
+        {
+            HashSet<ulong> temp = left;
+            left = right;
+            right = temp;
         }
 
         private string GetServerName()
         {
-            ServerManager serverManager = NetworkBehaviourSingleton<ServerManager>.Instance;
+            ServerManager serverManager = PuckRefs.Find<ServerManager>();
             string serverName = GetServerName(serverManager);
             if (!string.IsNullOrEmpty(serverName))
             {
@@ -1120,14 +1166,14 @@ namespace PuckReplayMod
                 return name;
             }
 
-            serializedConfig = global::Utils.GetCommandLineArgument("--serverConfig", null);
+            serializedConfig = CommandLineUtils.GetCommandLineArgument("--serverConfig", null);
             name = TryReadServerNameFromJson(serializedConfig);
             if (!string.IsNullOrEmpty(name))
             {
                 return name;
             }
 
-            string configPath = global::Utils.GetCommandLineArgument("--serverConfigPath", null) ?? "./server_config.json";
+            string configPath = CommandLineUtils.GetCommandLineArgument("--serverConfigPath", null) ?? "./server_config.json";
             try
             {
                 if (File.Exists(configPath))

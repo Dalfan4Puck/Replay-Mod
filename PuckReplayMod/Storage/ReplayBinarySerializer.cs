@@ -160,7 +160,8 @@ namespace PuckReplayMod
                 ReplaySessionData session = new ReplaySessionData
                 {
                     Header = ReadHeader(reader),
-                    Events = new List<ReplayEventDto>()
+                    Events = new List<ReplayEventDto>(),
+                    ContainerVersion = containerVersion
                 };
 
                 if (containerVersion >= ChunkedFormatVersion)
@@ -234,7 +235,8 @@ namespace PuckReplayMod
                 {
                     Header = header,
                     Events = new List<ReplayEventDto>(),
-                    Keyframes = index.Keyframes ?? new List<ReplayKeyframeDto>()
+                    Keyframes = index.Keyframes ?? new List<ReplayKeyframeDto>(),
+                    ContainerVersion = index.ContainerVersion > 0 ? index.ContainerVersion : containerVersion
                 };
 
                 for (int i = 0; i < index.Chunks.Count; i++)
@@ -452,6 +454,11 @@ namespace PuckReplayMod
         internal static void WriteHeaderTo(BinaryWriter writer, ReplayHeaderDto header)
         {
             WriteHeader(writer, header);
+        }
+
+        internal static ReplayHeaderDto ReadHeaderFrom(BinaryReader reader)
+        {
+            return ReadHeader(reader);
         }
 
         private static void WriteHeader(BinaryWriter writer, ReplayHeaderDto header)
@@ -851,18 +858,22 @@ namespace PuckReplayMod
                 throw new InvalidDataException("Replay chunk encoding is not supported by this version.");
             }
 
-            ChunkPayloadStorage bestPayload = BuildChunkPayloadStorage(rawPayload, ChunkEncodingRawEvents, requestedCompressionMode, compressionLevel);
+            // Single compression pass: pick the encoding by comparing uncompressed sizes, then
+            // Deflate and checksum only the chosen candidate. Delta-encoded transform frames are
+            // smaller and more compressible than raw ones, so compressing both was a wasted pass.
+            byte[] encodedPayload = rawPayload;
+            int encodingMode = ChunkEncodingRawEvents;
             if (requestedEncodingMode == ChunkEncodingDeltaTransformFramesV1 && rawPayload.Length > 0)
             {
                 byte[] deltaPayload = EncodeDeltaTransformFrames(rawPayload);
-                ChunkPayloadStorage deltaCandidate = BuildChunkPayloadStorage(deltaPayload, ChunkEncodingDeltaTransformFramesV1, requestedCompressionMode, compressionLevel);
-                if (deltaCandidate.StoredLength < bestPayload.StoredLength)
+                if (deltaPayload.Length <= rawPayload.Length)
                 {
-                    bestPayload = deltaCandidate;
+                    encodedPayload = deltaPayload;
+                    encodingMode = ChunkEncodingDeltaTransformFramesV1;
                 }
             }
 
-            return bestPayload;
+            return BuildChunkPayloadStorage(encodedPayload, encodingMode, requestedCompressionMode, compressionLevel);
         }
 
         private static ChunkPayloadStorage BuildChunkPayloadStorage(byte[] encodedPayload, int encodingMode, int requestedCompressionMode)

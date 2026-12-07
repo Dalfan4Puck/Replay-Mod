@@ -12,6 +12,10 @@ namespace PuckReplayMod
         public int CompletedEventCount;
         public int LastTick;
         public long LastCompletedChunkUtcTicks;
+        /// <summary>
+        /// True when the temp file already has prelude+header and chunks use final offsets.
+        /// </summary>
+        public bool FinalLayoutStreaming;
     }
 
     public class ReplayRecoveryCandidate

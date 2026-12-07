@@ -47,7 +47,7 @@ namespace PuckReplayMod
                 return;
             }
 
-            if (puck.IsReplay != null && puck.IsReplay.Value)
+            if (puck.IsReplay)
             {
                 return;
             }
@@ -134,7 +134,7 @@ namespace PuckReplayMod
             Stick stick = hit.GetComponentInParent<Stick>();
             if (stick != null)
             {
-                if (stick.Player != null && stick.Player.IsReplay != null && stick.Player.IsReplay.Value)
+                if (stick.Player != null && stick.Player.IsReplay)
                 {
                     return false;
                 }
@@ -150,7 +150,7 @@ namespace PuckReplayMod
                 return false;
             }
 
-            if (body.Player != null && body.Player.IsReplay != null && body.Player.IsReplay.Value)
+            if (body.Player != null && body.Player != null && body.Player.IsReplay)
             {
                 return false;
             }

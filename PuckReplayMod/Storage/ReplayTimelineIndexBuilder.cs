@@ -169,7 +169,7 @@ namespace PuckReplayMod
                 Type = "Goal",
                 Team = team,
                 Label = label,
-                Tooltip = label + " | Derived from recorded game state."
+                Tooltip = "Goal (" + label + ")"
             });
         }
 
@@ -194,29 +194,44 @@ namespace PuckReplayMod
 
         private static string FormatGoalTooltip(GoalScoredPayload goal)
         {
+            return FormatGoalHoverText(goal);
+        }
+
+        private static string FormatGoalHoverText(GoalScoredPayload goal)
+        {
             if (goal == null)
             {
                 return "Goal";
             }
 
-            List<string> parts = new List<string>
+            List<string> names = new List<string>();
+            if (goal.Scorer != null && !string.IsNullOrEmpty(goal.Scorer.Username))
             {
-                FormatGoalLabel(goal)
-            };
-
-            string assistText = FormatAssistText(goal);
-            if (!string.IsNullOrEmpty(assistText))
-            {
-                parts.Add(assistText);
+                names.Add(goal.Scorer.Username);
             }
 
-            if (goal.PuckSpeed > 0f || goal.PuckShotSpeed > 0f)
+            if (goal.Assist != null && !string.IsNullOrEmpty(goal.Assist.Username))
             {
-                parts.Add("Puck " + goal.PuckSpeed.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) +
-                    ", shot " + goal.PuckShotSpeed.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture));
+                names.Add(goal.Assist.Username);
             }
 
-            return string.Join(" | ", parts.ToArray());
+            if (goal.SecondAssist != null && !string.IsNullOrEmpty(goal.SecondAssist.Username))
+            {
+                names.Add(goal.SecondAssist.Username);
+            }
+
+            if (names.Count == 0)
+            {
+                string team = string.IsNullOrEmpty(goal.Team) ? "Goal" : goal.Team + " goal";
+                return team + " (" + Math.Max(0, goal.BlueScore) + "-" + Math.Max(0, goal.RedScore) + ")";
+            }
+
+            if (names.Count == 1)
+            {
+                return "Goal (" + names[0] + ")";
+            }
+
+            return "Goal (" + names[0] + ", " + string.Join(", ", names.GetRange(1, names.Count - 1).ToArray()) + ")";
         }
 
         private static string FormatAssistText(GoalScoredPayload goal)
@@ -260,7 +275,7 @@ namespace PuckReplayMod
                     Type = "PeriodStart",
                     Team = string.Empty,
                     Label = "P" + gameState.Period + " start",
-                    Tooltip = "Period " + gameState.Period + " start"
+                    Tooltip = "(Period " + gameState.Period + ")"
                 });
             }
 
@@ -272,7 +287,7 @@ namespace PuckReplayMod
                     Type = "PeriodEnd",
                     Team = string.Empty,
                     Label = "P" + gameState.Period + " end",
-                    Tooltip = "Period " + gameState.Period + " end"
+                    Tooltip = "(Period " + gameState.Period + " end)"
                 });
             }
         }

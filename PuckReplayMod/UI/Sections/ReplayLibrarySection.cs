@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
+using Steamworks;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -11,19 +14,44 @@ namespace PuckReplayMod
     {
         private const int MaxLibrarySummaries = 500;
         private const int MaxVisibleReplayRows = 200;
+        private static readonly Regex PhlLabelMatchupRegex = new Regex(
+            @"^([A-Za-z]{2,4})\s*(\d+)\s+vs\.?\s+([A-Za-z]{2,4})\s*(\d+)$",
+            RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+        private sealed class PhlFilterDropdownState
+        {
+            public Dictionary<string, string> LogoMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            public bool PhlMode;
+            public bool Hooked;
+        }
 
         public static void Create(ReplayModUiService ui, VisualElement parent)
         {
+            parent.style.flexDirection = FlexDirection.Column;
             parent.style.flexGrow = 1f;
+            parent.style.flexShrink = 1f;
+            parent.style.minHeight = 0f;
             parent.style.paddingTop = 12f;
             parent.style.paddingBottom = 10f;
+
+            // Toolbar chrome must not flex-shrink — otherwise tabs/auth/search
+            // collapse to 0 height and paint on top of each other.
+            VisualElement chrome = new VisualElement
+            {
+                name = "PuckReplayModLibraryChrome"
+            };
+            chrome.style.flexDirection = FlexDirection.Column;
+            chrome.style.flexGrow = 0f;
+            chrome.style.flexShrink = 0f;
+            parent.Add(chrome);
 
             VisualElement header = new VisualElement();
             header.style.flexDirection = FlexDirection.Row;
             header.style.alignItems = Align.Center;
             header.style.justifyContent = Justify.SpaceBetween;
+            header.style.flexShrink = 0f;
             header.style.marginBottom = 8f;
-            parent.Add(header);
+            chrome.Add(header);
 
             Label title = ReplayUiTools.CreateSectionTitle("Replay Library");
             title.style.marginBottom = 0f;
@@ -33,6 +61,28 @@ namespace PuckReplayMod
             headerButtons.style.flexDirection = FlexDirection.Row;
             headerButtons.style.alignItems = Align.Center;
             header.Add(headerButtons);
+
+            Label seasonLabel = CreateToolbarLabel("Season");
+            seasonLabel.style.marginRight = 6f;
+            headerButtons.Add(seasonLabel);
+
+            PopupField<string> seasonDropdown = ReplayUiTools.CreateDropdown(
+                new List<string>(ReplayModConstants.PhlLibrarySeasonChoices),
+                ui.ReplayLibrarySeason,
+                delegate(string value)
+                {
+                    ui.SetReplayLibrarySeason(value);
+                });
+            seasonDropdown.name = "PuckReplayModLibrarySeason";
+            seasonDropdown.tooltip = "PHL catalog season. S5 is current; switch to S4 for last season's games.";
+            seasonDropdown.style.width = 72f;
+            seasonDropdown.style.minWidth = 72f;
+            seasonDropdown.style.maxWidth = 72f;
+            seasonDropdown.style.height = 34f;
+            seasonDropdown.style.minHeight = 34f;
+            seasonDropdown.style.maxHeight = 34f;
+            seasonDropdown.style.marginRight = 8f;
+            headerButtons.Add(seasonDropdown);
 
             Button importButton = ReplayUiTools.CreateButton(ui.IsReplayImportPanelVisible ? "CANCEL IMPORT" : "IMPORT", delegate
             {
@@ -60,9 +110,16 @@ namespace PuckReplayMod
 
             Button refreshButton = ReplayUiTools.CreateButton("REFRESH", delegate
             {
-                ui.RefreshLibraryText();
-                ui.RefreshReplayList();
-                ui.RefreshPlaybackStatus();
+                if (ui.IsLocalLibrarySource)
+                {
+                    ui.RefreshLibraryText();
+                    ui.RefreshReplayList();
+                    ui.RefreshPlaybackStatus();
+                }
+                else
+                {
+                    ui.RefreshPhlCatalog();
+                }
             });
             refreshButton.tooltip = "Refresh replay summaries and library status.";
             refreshButton.style.width = 104f;
@@ -71,11 +128,17 @@ namespace PuckReplayMod
             refreshButton.style.minHeight = 34f;
             headerButtons.Add(refreshButton);
 
-            parent.Add(CreateLibraryControls(ui));
+            chrome.Add(CreateLibrarySourceTabs(ui));
+            chrome.Add(CreatePhlAuthBar(ui));
+            chrome.Add(CreatePhlFeedbackBanner(ui));
+            chrome.Add(CreateLibraryControls(ui));
 
             VisualElement libraryBody = new VisualElement();
             libraryBody.style.flexDirection = FlexDirection.Row;
             libraryBody.style.flexGrow = 1f;
+            libraryBody.style.flexShrink = 1f;
+            libraryBody.style.minHeight = 0f;
+            libraryBody.style.minWidth = 0f;
             parent.Add(libraryBody);
 
             VisualElement listFrame = new VisualElement
@@ -83,16 +146,18 @@ namespace PuckReplayMod
                 name = "PuckReplayModReplayListFrame"
             };
             listFrame.style.flexGrow = 1f;
-            listFrame.style.minHeight = 360f;
-            listFrame.style.backgroundColor = new Color(0.11f, 0.11f, 0.11f, 0.95f);
+            listFrame.style.flexShrink = 1f;
+            listFrame.style.minHeight = 0f;
+            listFrame.style.minWidth = 0f;
+            listFrame.style.backgroundColor = ReplayUiTools.PanelColor;
             listFrame.style.borderTopWidth = 1f;
             listFrame.style.borderBottomWidth = 1f;
             listFrame.style.borderLeftWidth = 1f;
             listFrame.style.borderRightWidth = 1f;
-            listFrame.style.borderTopColor = new Color(0.32f, 0.32f, 0.32f, 1f);
-            listFrame.style.borderBottomColor = new Color(0.32f, 0.32f, 0.32f, 1f);
-            listFrame.style.borderLeftColor = new Color(0.32f, 0.32f, 0.32f, 1f);
-            listFrame.style.borderRightColor = new Color(0.32f, 0.32f, 0.32f, 1f);
+            listFrame.style.borderTopColor = new Color(0.58f, 0.58f, 0.60f, 1f);
+            listFrame.style.borderBottomColor = new Color(0.58f, 0.58f, 0.60f, 1f);
+            listFrame.style.borderLeftColor = new Color(0.58f, 0.58f, 0.60f, 1f);
+            listFrame.style.borderRightColor = new Color(0.58f, 0.58f, 0.60f, 1f);
             libraryBody.Add(listFrame);
 
             ScrollView replayScrollView = new ScrollView(ScrollViewMode.Vertical)
@@ -100,6 +165,7 @@ namespace PuckReplayMod
                 name = "PuckReplayModReplayListScroll"
             };
             replayScrollView.style.flexGrow = 1f;
+            replayScrollView.style.minHeight = 0f;
             replayScrollView.horizontalScrollerVisibility = ScrollerVisibility.Hidden;
             listFrame.Add(replayScrollView);
 
@@ -119,6 +185,276 @@ namespace PuckReplayMod
             ui.RefreshLibraryText();
             ui.RefreshPlaybackStatus();
             ui.RefreshReplayList();
+            ui.UpdateLibrarySourceButtons();
+        }
+
+        private static VisualElement CreateLibrarySourceTabs(ReplayModUiService ui)
+        {
+            VisualElement tabs = new VisualElement
+            {
+                name = "PuckReplayModLibrarySourceTabs"
+            };
+            tabs.style.flexDirection = FlexDirection.Row;
+            tabs.style.alignItems = Align.Center;
+            tabs.style.flexWrap = Wrap.Wrap;
+            tabs.style.flexShrink = 0f;
+            tabs.style.marginBottom = 8f;
+
+            List<Button> buttons = new List<Button>();
+            string[] sources = new string[] { "Local", "D1", "D2", "D3", "PUG" };
+            string[] labels = new string[] { "Local", "Pro", "Contender", "Prospect", "PUGs" };
+            string[] icons = new string[] { null, "phl-pro.png", "phl-contender.png", "phl-prospect.png", "phl-pugs.png" };
+            for (int i = 0; i < sources.Length; i++)
+            {
+                string source = sources[i];
+                string label = labels[i];
+                string iconName = icons[i];
+
+                Button button = ReplayUiTools.CreateButton(string.Empty, null);
+                button.text = string.Empty;
+                button.viewDataKey = source;
+                button.userData = source;
+                button.tooltip = source == "Local"
+                    ? "Saved replays on this PC."
+                    : (source == "PUG"
+                        ? "PHL pickup replays (free Steam sign-in; Premium not required)."
+                        : "PHL " + label + " league replays (Steam sign-in + Premium).");
+
+                // Match Johndi CreateButton geometry: content-sized, centered row.
+                button.style.flexDirection = FlexDirection.Row;
+                button.style.alignItems = Align.Center;
+                button.style.justifyContent = Justify.Center;
+                button.style.height = 34f;
+                button.style.minHeight = 34f;
+                button.style.maxHeight = 34f;
+                button.style.marginRight = 6f;
+                button.style.marginBottom = 4f;
+                button.style.paddingLeft = 12f;
+                button.style.paddingRight = 12f;
+                button.style.paddingTop = 0f;
+                button.style.paddingBottom = 0f;
+                button.style.width = StyleKeyword.Auto;
+                button.style.minWidth = StyleKeyword.Auto;
+                button.style.flexGrow = 0f;
+                button.style.flexShrink = 0f;
+                button.style.backgroundImage = StyleKeyword.None;
+
+                Label defaultText = button.Q<Label>();
+                if (defaultText != null)
+                {
+                    defaultText.style.display = DisplayStyle.None;
+                }
+
+                if (!string.IsNullOrEmpty(iconName))
+                {
+                    VisualElement icon = ReplayUiTools.CreatePngIcon(iconName, 20f);
+                    icon.style.marginRight = 6f;
+                    button.Add(icon);
+                }
+
+                Label text = new Label(label);
+                text.pickingMode = PickingMode.Ignore;
+                text.name = "PuckReplayModLibrarySourceLabel";
+                text.style.fontSize = 13f;
+                text.style.color = Color.white;
+                text.style.unityTextAlign = TextAnchor.MiddleCenter;
+                text.style.flexGrow = 0f;
+                text.style.flexShrink = 0f;
+                button.Add(text);
+
+                button.clicked += delegate
+                {
+                    ui.SetReplayLibrarySource(source);
+                };
+                button.RegisterCallback<MouseEnterEvent>(delegate
+                {
+                    bool selected = string.Equals(button.viewDataKey, ui.ReplayLibrarySource, StringComparison.OrdinalIgnoreCase);
+                    if (!selected)
+                    {
+                        button.style.backgroundColor = Color.white;
+                        SetLibrarySourceTabLabelColor(button, Color.black);
+                    }
+                });
+                button.RegisterCallback<MouseLeaveEvent>(delegate
+                {
+                    bool selected = string.Equals(button.viewDataKey, ui.ReplayLibrarySource, StringComparison.OrdinalIgnoreCase);
+                    StyleLibrarySourceTab(button, selected);
+                });
+
+                StyleLibrarySourceTab(button, false);
+                tabs.Add(button);
+                buttons.Add(button);
+            }
+
+            ui.BindLibrarySourceButtons(buttons);
+            return tabs;
+        }
+
+        private static void StyleLibrarySourceTab(Button button, bool selected)
+        {
+            if (button == null)
+            {
+                return;
+            }
+
+            button.style.backgroundColor = selected
+                ? new StyleColor(new Color(0.7f, 0.7f, 0.7f, 1f))
+                : new StyleColor(ReplayUiTools.ControlColor);
+            ReplayUiTools.StripDefaultButtonChrome(button);
+            button.style.height = 34f;
+            button.style.minHeight = 34f;
+            button.style.maxHeight = 34f;
+            button.style.marginRight = 6f;
+            button.style.marginBottom = 4f;
+            button.style.paddingLeft = 12f;
+            button.style.paddingRight = 12f;
+            button.style.paddingTop = 0f;
+            button.style.paddingBottom = 0f;
+            button.style.borderTopWidth = 0f;
+            button.style.borderBottomWidth = 0f;
+            button.style.borderLeftWidth = 0f;
+            button.style.borderRightWidth = 0f;
+            button.style.backgroundImage = StyleKeyword.None;
+            button.style.width = StyleKeyword.Auto;
+            button.style.minWidth = StyleKeyword.Auto;
+            button.style.flexGrow = 0f;
+            button.style.flexShrink = 0f;
+            button.style.flexDirection = FlexDirection.Row;
+            button.style.alignItems = Align.Center;
+            button.style.justifyContent = Justify.Center;
+            SetLibrarySourceTabLabelColor(button, selected ? Color.black : Color.white);
+        }
+
+        private static void SetLibrarySourceTabLabelColor(Button button, Color color)
+        {
+            if (button == null)
+            {
+                return;
+            }
+
+            Label label = button.Q<Label>("PuckReplayModLibrarySourceLabel");
+            if (label != null)
+            {
+                label.style.color = color;
+            }
+        }
+
+        private static VisualElement CreatePhlAuthBar(ReplayModUiService ui)
+        {
+            VisualElement bar = new VisualElement
+            {
+                name = "PuckReplayModPhlAuthBar"
+            };
+            bar.style.flexDirection = FlexDirection.Row;
+            bar.style.alignItems = Align.Center;
+            bar.style.justifyContent = Justify.FlexEnd;
+            bar.style.flexShrink = 0f;
+            bar.style.minHeight = 32f;
+            bar.style.marginBottom = 8f;
+            bar.style.display = DisplayStyle.None;
+
+            Button cancelDownloadButton = ReplayUiTools.CreateButton("CANCEL DOWNLOAD", ui.CancelPhlDownload);
+            cancelDownloadButton.name = "PuckReplayModPhlCancelDownload";
+            cancelDownloadButton.style.height = 32f;
+            cancelDownloadButton.style.minHeight = 32f;
+            cancelDownloadButton.tooltip = "Cancel a stuck or slow PHL download.";
+            bar.Add(cancelDownloadButton);
+            ui.PhlCancelDownloadButton = cancelDownloadButton;
+
+            ui.BindPhlLibraryPanel(null, null, null, null, null);
+            ui.PhlAuthBar = bar;
+            UpdatePhlAuthBar(ui);
+            return bar;
+        }
+
+        private static VisualElement CreatePhlFeedbackBanner(ReplayModUiService ui)
+        {
+            Label banner = ReplayUiTools.CreateConfigurationLabel(string.Empty);
+            banner.name = "PuckReplayModPhlFeedbackBanner";
+            banner.style.display = DisplayStyle.None;
+            banner.style.flexShrink = 0f;
+            banner.style.marginBottom = 8f;
+            banner.style.paddingLeft = 10f;
+            banner.style.paddingRight = 10f;
+            banner.style.paddingTop = 6f;
+            banner.style.paddingBottom = 6f;
+            banner.style.backgroundColor = new Color(0.16f, 0.16f, 0.16f, 1f);
+            banner.style.color = ReplayUiTools.MutedTextColor;
+            banner.style.whiteSpace = WhiteSpace.Normal;
+            ui.PhlStatusLabel = banner;
+            UpdatePhlFeedbackBanner(ui);
+            return banner;
+        }
+
+        private static void UpdatePhlFeedbackBanner(ReplayModUiService ui)
+        {
+            if (ui.PhlStatusLabel == null)
+            {
+                return;
+            }
+
+            if (ui.IsLocalLibrarySource)
+            {
+                ui.PhlStatusLabel.style.display = DisplayStyle.None;
+                return;
+            }
+
+            PhlRemoteLibraryService library = ui.PhlLibrary;
+            if (library == null)
+            {
+                ui.PhlStatusLabel.style.display = DisplayStyle.None;
+                return;
+            }
+
+            if (library.DownloadInProgress)
+            {
+                int percent = Mathf.Clamp(Mathf.RoundToInt(library.DownloadProgress * 100f), 0, 100);
+                string label = string.IsNullOrEmpty(library.DownloadLabel) ? "replay" : library.DownloadLabel;
+                ui.PhlStatusLabel.text = "Downloading " + label + "… " + percent + "%";
+                ui.PhlStatusLabel.style.color = ReplayUiTools.MutedTextColor;
+                ui.PhlStatusLabel.style.display = DisplayStyle.Flex;
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(library.StatusMessage))
+            {
+                ui.PhlStatusLabel.text = library.StatusMessage;
+                ui.PhlStatusLabel.style.color = library.StatusIsError
+                    ? new Color(0.95f, 0.45f, 0.4f, 1f)
+                    : ReplayUiTools.MutedTextColor;
+                ui.PhlStatusLabel.style.display = DisplayStyle.Flex;
+                return;
+            }
+
+            ui.PhlStatusLabel.style.display = DisplayStyle.None;
+        }
+
+        public static void RefreshPhlFeedbackOnly(ReplayModUiService ui)
+        {
+            UpdatePhlAuthBar(ui);
+            UpdatePhlFeedbackBanner(ui);
+            if (ui != null)
+            {
+                ui.RefreshPremiumBadge();
+            }
+        }
+
+        private static void UpdatePhlAuthBar(ReplayModUiService ui)
+        {
+            PhlRemoteLibraryService library = ui.PhlLibrary;
+            bool downloading = library != null && library.DownloadInProgress && !ui.IsLocalLibrarySource;
+
+            if (ui.PhlAuthBar != null)
+            {
+                ui.PhlAuthBar.style.display = downloading ? DisplayStyle.Flex : DisplayStyle.None;
+            }
+
+            if (ui.PhlCancelDownloadButton != null)
+            {
+                ui.PhlCancelDownloadButton.style.display = downloading ? DisplayStyle.Flex : DisplayStyle.None;
+            }
+
+            UpdatePhlFeedbackBanner(ui);
         }
 
         private static VisualElement CreateLibraryMiniPanel(ReplayModUiService ui)
@@ -129,12 +465,13 @@ namespace PuckReplayMod
             };
             miniPanel.style.width = 214f;
             miniPanel.style.minWidth = 214f;
+            miniPanel.style.flexShrink = 0f;
             miniPanel.style.marginLeft = 10f;
             miniPanel.style.paddingLeft = 10f;
             miniPanel.style.paddingRight = 10f;
             miniPanel.style.paddingTop = 10f;
             miniPanel.style.paddingBottom = 10f;
-            miniPanel.style.backgroundColor = new Color(0.12f, 0.12f, 0.12f, 0.98f);
+            miniPanel.style.backgroundColor = new Color(0.24f, 0.24f, 0.235f, 0.98f);
             miniPanel.style.borderTopWidth = 1f;
             miniPanel.style.borderBottomWidth = 1f;
             miniPanel.style.borderLeftWidth = 1f;
@@ -182,6 +519,7 @@ namespace PuckReplayMod
             controls.style.flexDirection = FlexDirection.Row;
             controls.style.alignItems = Align.Center;
             controls.style.flexWrap = Wrap.Wrap;
+            controls.style.flexShrink = 0f;
             controls.style.marginBottom = 8f;
 
             controls.Add(CreateToolbarLabel("Search"));
@@ -191,6 +529,7 @@ namespace PuckReplayMod
                 name = "PuckReplayModLibrarySearchField",
                 value = ui.ReplayLibrarySearchText ?? string.Empty
             };
+            searchField.label = string.Empty;
             searchField.style.flexGrow = 1f;
             searchField.style.minWidth = 190f;
             searchField.style.height = 32f;
@@ -198,16 +537,27 @@ namespace PuckReplayMod
             searchField.style.marginRight = 8f;
             searchField.style.color = Color.white;
             searchField.style.fontSize = 13f;
+            Label searchLabel = searchField.Q<Label>();
+            if (searchLabel != null)
+            {
+                searchLabel.style.display = DisplayStyle.None;
+            }
             searchField.RegisterValueChangedCallback(delegate(ChangeEvent<string> evt)
             {
                 ui.SetReplayLibrarySearchText(evt.newValue);
             });
             searchField.RegisterCallback<AttachToPanelEvent>(delegate
             {
+                Label attachedLabel = searchField.Q<Label>();
+                if (attachedLabel != null)
+                {
+                    attachedLabel.style.display = DisplayStyle.None;
+                }
+
                 VisualElement input = searchField.Q<VisualElement>(null, "unity-base-text-field__input");
                 if (input != null)
                 {
-                    input.style.backgroundColor = new Color(0.15f, 0.15f, 0.15f, 1f);
+                    input.style.backgroundColor = new Color(0.22f, 0.22f, 0.22f, 1f);
                     input.style.color = Color.white;
                     input.style.paddingLeft = 8f;
                     input.style.paddingRight = 8f;
@@ -219,17 +569,35 @@ namespace PuckReplayMod
             });
             controls.Add(searchField);
 
+            Button onlyMyGamesButton = ReplayUiTools.CreateButton("ONLY MY GAMES", null);
+            onlyMyGamesButton.name = "PuckReplayModLibraryOnlyMyGames";
+            onlyMyGamesButton.tooltip = "Show only PHL games that include your Steam account. Requires Premium sign-in so phlstats can mark your games.";
+            onlyMyGamesButton.style.height = 32f;
+            onlyMyGamesButton.style.minHeight = 32f;
+            onlyMyGamesButton.style.maxHeight = 32f;
+            onlyMyGamesButton.style.marginRight = 8f;
+            onlyMyGamesButton.style.paddingLeft = 10f;
+            onlyMyGamesButton.style.paddingRight = 10f;
+            onlyMyGamesButton.style.fontSize = 13f;
+            onlyMyGamesButton.clicked += delegate
+            {
+                ui.SetReplayLibraryOnlyMyGames(!ui.ReplayLibraryOnlyMyGames);
+            };
+            controls.Add(onlyMyGamesButton);
+            ui.LibraryOnlyMyGamesButton = onlyMyGamesButton;
+            StyleOnlyMyGamesButton(onlyMyGamesButton, ui.ReplayLibraryOnlyMyGames);
+
             controls.Add(CreateToolbarLabel("Filter"));
 
-            PopupField<string> filterDropdown = ReplayUiTools.CreateDropdown(GetLibraryFilterChoices(), ui.ReplayLibraryFilterMode, delegate(string value)
-            {
-                ui.SetReplayLibraryFilterMode(value);
-            });
+            PopupField<string> filterDropdown = CreateLibraryFilterDropdown(ui);
+            filterDropdown.name = "PuckReplayModLibraryFilter";
             filterDropdown.style.width = 156f;
             filterDropdown.style.minWidth = 156f;
             filterDropdown.style.maxWidth = 156f;
             filterDropdown.style.marginRight = 8f;
             controls.Add(filterDropdown);
+            ui.LibraryFilterDropdown = filterDropdown;
+            RefreshLibraryFilterDropdown(ui);
 
             controls.Add(CreateToolbarLabel("Sort"));
 
@@ -285,7 +653,17 @@ namespace PuckReplayMod
                 return;
             }
 
+            RefreshLibraryFilterDropdown(ui);
+            RefreshOnlyMyGamesButton(ui);
+            UpdatePhlAuthBar(ui);
             ui.ReplayList.Clear();
+
+            if (!ui.IsLocalLibrarySource)
+            {
+                RefreshPhlReplayList(ui);
+                return;
+            }
+
             if (!string.IsNullOrEmpty(ui.ReplayLibraryStatusMessage))
             {
                 ui.ReplayList.Add(CreateLibraryStatusPanel(ui));
@@ -328,6 +706,1141 @@ namespace PuckReplayMod
                 cappedLabel.style.marginTop = 8f;
                 ui.ReplayList.Add(cappedLabel);
             }
+        }
+
+        private static void RefreshPhlReplayList(ReplayModUiService ui)
+        {
+            PhlRemoteLibraryService library = ui.PhlLibrary;
+            if (library == null)
+            {
+                ui.ReplayList.Add(ReplayUiTools.CreateNote("PHL remote library is unavailable."));
+                return;
+            }
+
+            UpdatePhlFeedbackBanner(ui);
+
+            if (library.CatalogLoading && !library.HasDivision(ui.ReplayLibrarySource))
+            {
+                ui.ReplayList.Add(ReplayUiTools.CreateNote(
+                    string.IsNullOrEmpty(library.StatusMessage) ? "Loading PHL library…" : library.StatusMessage));
+                return;
+            }
+
+            List<PhlLibraryEntry> entries = library.GetEntriesForDivision(ui.ReplayLibrarySource);
+            entries = FilterPhlEntries(entries, ui.ReplayLibrarySearchText, ui.ReplayLibraryFilterMode, ui.ReplayLibraryOnlyMyGames, ResolveViewerSteamId(ui));
+            SortPhlEntries(entries, ui);
+            if (entries.Count == 0)
+            {
+                string emptyMessage;
+                if (ui.ReplayLibraryOnlyMyGames)
+                {
+                    emptyMessage = library.AuthState != PhlAuthState.SignedIn
+                        ? "Sign in with Steam to filter games that include your account."
+                        : "No games in this division include your Steam account.";
+                }
+                else if (!string.Equals(ui.ReplayLibraryFilterMode, "All", StringComparison.OrdinalIgnoreCase))
+                {
+                    emptyMessage = "No PHL replays match the current team filter.";
+                }
+                else if (string.Equals(ui.ReplayLibrarySeason, ReplayModConstants.PhlLibrarySeasonS5, StringComparison.OrdinalIgnoreCase))
+                {
+                    emptyMessage = "No Season 5 replays in this division yet. Switch to S4 for last season, or hit REFRESH.";
+                }
+                else
+                {
+                    emptyMessage = "No PHL replays in this division yet. Hit REFRESH to reload the catalog.";
+                }
+
+                ui.ReplayList.Add(ReplayUiTools.CreateNote(emptyMessage));
+                return;
+            }
+
+            HashSet<string> localSaveKeys = BuildLocalPhlSaveKeys(ui);
+            int visibleRows = Math.Min(entries.Count, MaxVisibleReplayRows);
+            for (int i = 0; i < visibleRows; i++)
+            {
+                ui.ReplayList.Add(CreatePhlReplayRow(ui, entries[i], localSaveKeys));
+            }
+
+            if (library.CatalogLoading)
+            {
+                Label loadingMore = ReplayUiTools.CreateNote("Loading older games…");
+                loadingMore.style.marginTop = 8f;
+                ui.ReplayList.Add(loadingMore);
+            }
+
+            if (entries.Count > MaxVisibleReplayRows)
+            {
+                Label cappedLabel = ReplayUiTools.CreateConfigurationLabel("Showing " + MaxVisibleReplayRows + " of " + entries.Count + " matches.");
+                cappedLabel.style.color = ReplayUiTools.MutedTextColor;
+                cappedLabel.style.fontSize = 12f;
+                cappedLabel.style.marginTop = 8f;
+                ui.ReplayList.Add(cappedLabel);
+            }
+        }
+
+        private static HashSet<string> BuildLocalPhlSaveKeys(ReplayModUiService ui)
+        {
+            HashSet<string> keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (ui == null || ui.Reader == null || ui.Storage == null)
+            {
+                return keys;
+            }
+
+            List<ReplayFileSummary> localReplays = ui.Reader.GetRecentReplays(
+                ui.Storage.ReplaysDirectory,
+                ui.Storage.SummariesDirectory,
+                MaxLibrarySummaries);
+            for (int i = 0; i < localReplays.Count; i++)
+            {
+                ReplayFileSummary summary = localReplays[i];
+                if (summary == null)
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(summary.DisplayName))
+                {
+                    keys.Add("label:" + summary.DisplayName.Trim());
+                }
+
+                if (!string.IsNullOrEmpty(summary.FileName))
+                {
+                    keys.Add("file:" + summary.FileName);
+                    keys.Add("file:" + Path.GetFileNameWithoutExtension(summary.FileName));
+                }
+            }
+
+            return keys;
+        }
+
+        private static bool IsPhlEntrySavedLocally(PhlLibraryEntry entry, HashSet<string> localSaveKeys)
+        {
+            if (entry == null || localSaveKeys == null || localSaveKeys.Count == 0)
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(entry.Label) && localSaveKeys.Contains("label:" + entry.Label.Trim()))
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrEmpty(entry.Filename))
+            {
+                string fileName = entry.Filename.Trim();
+                if (!fileName.EndsWith(ReplayModConstants.ReplayFileExtension, StringComparison.OrdinalIgnoreCase))
+                {
+                    fileName += ReplayModConstants.ReplayFileExtension;
+                }
+
+                if (localSaveKeys.Contains("file:" + fileName) ||
+                    localSaveKeys.Contains("file:" + Path.GetFileNameWithoutExtension(fileName)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        internal static bool TryResolveLocalPhlReplayPath(ReplayModUiService ui, PhlLibraryEntry entry, out string filePath)
+        {
+            filePath = null;
+            if (ui == null || entry == null || ui.Storage == null || ui.Reader == null)
+            {
+                return false;
+            }
+
+            List<ReplayFileSummary> localReplays = ui.Reader.GetRecentReplays(
+                ui.Storage.ReplaysDirectory,
+                ui.Storage.SummariesDirectory,
+                MaxLibrarySummaries);
+            for (int i = 0; i < localReplays.Count; i++)
+            {
+                ReplayFileSummary summary = localReplays[i];
+                if (summary == null || string.IsNullOrEmpty(summary.FilePath))
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(entry.Label) &&
+                    !string.IsNullOrWhiteSpace(summary.DisplayName) &&
+                    string.Equals(summary.DisplayName.Trim(), entry.Label.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    filePath = summary.FilePath;
+                    return true;
+                }
+
+                if (!string.IsNullOrEmpty(entry.Filename))
+                {
+                    string fileName = entry.Filename.Trim();
+                    if (!fileName.EndsWith(ReplayModConstants.ReplayFileExtension, StringComparison.OrdinalIgnoreCase))
+                    {
+                        fileName += ReplayModConstants.ReplayFileExtension;
+                    }
+
+                    if (string.Equals(summary.FileName, fileName, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(
+                            Path.GetFileNameWithoutExtension(summary.FileName),
+                            Path.GetFileNameWithoutExtension(fileName),
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        filePath = summary.FilePath;
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static List<PhlLibraryEntry> FilterPhlEntries(
+            List<PhlLibraryEntry> entries,
+            string searchText,
+            string teamFilter,
+            bool onlyMyGames,
+            string viewerSteamId)
+        {
+            if (entries == null || entries.Count == 0)
+            {
+                return new List<PhlLibraryEntry>();
+            }
+
+            string needle = (searchText ?? string.Empty).Trim();
+            string[] tokens = string.IsNullOrEmpty(needle)
+                ? new string[0]
+                : needle.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            bool filterByTeam = !string.IsNullOrEmpty(teamFilter) &&
+                !string.Equals(teamFilter, "All", StringComparison.OrdinalIgnoreCase);
+
+            List<PhlLibraryEntry> filtered = new List<PhlLibraryEntry>();
+            for (int i = 0; i < entries.Count; i++)
+            {
+                PhlLibraryEntry entry = entries[i];
+                if (entry == null)
+                {
+                    continue;
+                }
+
+                if (onlyMyGames && !PhlEntryIncludesViewer(entry, viewerSteamId))
+                {
+                    continue;
+                }
+
+                if (filterByTeam && !PhlEntryMatchesTeam(entry, teamFilter))
+                {
+                    continue;
+                }
+
+                if (tokens.Length == 0)
+                {
+                    filtered.Add(entry);
+                    continue;
+                }
+
+                string haystack = BuildPhlSearchHaystack(entry);
+                bool match = true;
+                for (int t = 0; t < tokens.Length; t++)
+                {
+                    if (haystack.IndexOf(tokens[t].ToLowerInvariant(), StringComparison.Ordinal) < 0)
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+
+                if (match)
+                {
+                    filtered.Add(entry);
+                }
+            }
+
+            return filtered;
+        }
+
+        private static bool PhlEntryIncludesViewer(PhlLibraryEntry entry, string viewerSteamId)
+        {
+            if (entry == null)
+            {
+                return false;
+            }
+
+            if (entry.Mine)
+            {
+                return true;
+            }
+
+            if (string.IsNullOrEmpty(viewerSteamId) || entry.SteamIds == null || entry.SteamIds.Count == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < entry.SteamIds.Count; i++)
+            {
+                if (string.Equals(entry.SteamIds[i], viewerSteamId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static string ResolveViewerSteamId(ReplayModUiService ui)
+        {
+            if (ui != null && ui.PhlLibrary != null && !string.IsNullOrEmpty(ui.PhlLibrary.SteamId))
+            {
+                return ui.PhlLibrary.SteamId;
+            }
+
+            try
+            {
+                if (SteamManager.IsInitialized && SteamUser.BLoggedOn())
+                {
+                    return SteamUser.GetSteamID().m_SteamID.ToString();
+                }
+            }
+            catch
+            {
+            }
+
+            return null;
+        }
+
+        private static void RefreshOnlyMyGamesButton(ReplayModUiService ui)
+        {
+            if (ui == null || ui.LibraryOnlyMyGamesButton == null)
+            {
+                return;
+            }
+
+            bool show = !ui.IsLocalLibrarySource;
+            ui.LibraryOnlyMyGamesButton.style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
+            StyleOnlyMyGamesButton(ui.LibraryOnlyMyGamesButton, ui.ReplayLibraryOnlyMyGames);
+        }
+
+        private static void StyleOnlyMyGamesButton(Button button, bool selected)
+        {
+            if (button == null)
+            {
+                return;
+            }
+
+            button.userData = selected;
+            button.style.backgroundColor = selected
+                ? new StyleColor(new Color(0.7f, 0.7f, 0.7f, 1f))
+                : new StyleColor(ReplayUiTools.ControlColor);
+            button.style.color = selected ? Color.black : Color.white;
+        }
+
+        private static string BuildPhlSearchHaystack(PhlLibraryEntry entry)
+        {
+            return ((entry.Label ?? string.Empty) + " " +
+                BuildPhlEntrySubcaption(entry) + " " +
+                (entry.Detail ?? string.Empty) + " " +
+                (entry.Division ?? string.Empty) + " " +
+                (entry.HomeAbbrev ?? string.Empty) + " " +
+                (entry.AwayAbbrev ?? string.Empty) + " " +
+                (entry.BlueAbbrev ?? string.Empty) + " " +
+                (entry.RedAbbrev ?? string.Empty) + " " +
+                (entry.HomeTeamName ?? string.Empty) + " " +
+                (entry.AwayTeamName ?? string.Empty)).ToLowerInvariant();
+        }
+
+        private static bool PhlEntryMatchesTeam(PhlLibraryEntry entry, string team)
+        {
+            if (entry == null || string.IsNullOrWhiteSpace(team))
+            {
+                return false;
+            }
+
+            string filterAbbrev;
+            string filterName;
+            ParsePhlTeamFilterValue(team, out filterAbbrev, out filterName);
+
+            if ((!string.IsNullOrEmpty(filterAbbrev) &&
+                    (TeamEquals(entry.HomeAbbrev, filterAbbrev) ||
+                     TeamEquals(entry.AwayAbbrev, filterAbbrev) ||
+                     TeamEquals(entry.BlueAbbrev, filterAbbrev) ||
+                     TeamEquals(entry.RedAbbrev, filterAbbrev))) ||
+                (!string.IsNullOrEmpty(filterName) &&
+                    (TeamEquals(entry.HomeTeamName, filterName) ||
+                     TeamEquals(entry.AwayTeamName, filterName))))
+            {
+                return true;
+            }
+
+            if (TeamEquals(entry.HomeAbbrev, team) ||
+                TeamEquals(entry.AwayAbbrev, team) ||
+                TeamEquals(entry.BlueAbbrev, team) ||
+                TeamEquals(entry.RedAbbrev, team) ||
+                TeamEquals(entry.HomeTeamName, team) ||
+                TeamEquals(entry.AwayTeamName, team))
+            {
+                return true;
+            }
+
+            string label = entry.Label ?? string.Empty;
+            return label.IndexOf(team, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                (!string.IsNullOrEmpty(filterAbbrev) && label.IndexOf(filterAbbrev, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                (!string.IsNullOrEmpty(filterName) && label.IndexOf(filterName, StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
+        private static void ParsePhlTeamFilterValue(string value, out string abbrev, out string name)
+        {
+            abbrev = null;
+            name = null;
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return;
+            }
+
+            string trimmed = value.Trim();
+            int sep = trimmed.IndexOf(" · ", StringComparison.Ordinal);
+            if (sep > 0)
+            {
+                abbrev = trimmed.Substring(0, sep).Trim();
+                name = trimmed.Substring(sep + 3).Trim();
+                return;
+            }
+
+            if (trimmed.Length >= 2 && trimmed.Length <= 4 && trimmed.IndexOf(' ') < 0)
+            {
+                abbrev = trimmed.ToUpperInvariant();
+                return;
+            }
+
+            name = trimmed;
+        }
+
+        private static bool TeamEquals(string value, string team)
+        {
+            return !string.IsNullOrWhiteSpace(value) &&
+                string.Equals(value.Trim(), team.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void RefreshLibraryFilterDropdown(ReplayModUiService ui)
+        {
+            if (ui == null || ui.LibraryFilterDropdown == null)
+            {
+                return;
+            }
+
+            List<string> choices = GetLibraryFilterChoicesForSource(ui);
+            if (choices == null || choices.Count == 0)
+            {
+                choices = new List<string> { "All" };
+            }
+
+            string selected = ui.ReplayLibraryFilterMode;
+            if (string.IsNullOrEmpty(selected) || !ContainsFilterChoice(choices, selected))
+            {
+                selected = "All";
+                ui.EnsureReplayLibraryFilterMode(selected);
+            }
+
+            bool choicesChanged = ui.LibraryFilterDropdown.choices == null ||
+                ui.LibraryFilterDropdown.choices.Count != choices.Count;
+            if (!choicesChanged)
+            {
+                for (int i = 0; i < choices.Count; i++)
+                {
+                    if (!string.Equals(ui.LibraryFilterDropdown.choices[i], choices[i], StringComparison.Ordinal))
+                    {
+                        choicesChanged = true;
+                        break;
+                    }
+                }
+            }
+
+            if (choicesChanged)
+            {
+                ui.LibraryFilterDropdown.choices = choices;
+            }
+
+            if (!string.Equals(ui.LibraryFilterDropdown.value, selected, StringComparison.Ordinal))
+            {
+                ui.LibraryFilterDropdown.SetValueWithoutNotify(selected);
+            }
+
+            ConfigureLibraryFilterDropdown(ui, ui.LibraryFilterDropdown);
+        }
+
+        private static PopupField<string> CreateLibraryFilterDropdown(ReplayModUiService ui)
+        {
+            PopupField<string> dropdown = ReplayUiTools.CreateDropdown(
+                GetLibraryFilterChoicesForSource(ui),
+                ui.ReplayLibraryFilterMode,
+                delegate(string value)
+                {
+                    if (ui != null)
+                    {
+                        ui.SetReplayLibraryFilterMode(value);
+                    }
+                });
+            dropdown.userData = new PhlFilterDropdownState();
+            dropdown.RegisterValueChangedCallback(delegate
+            {
+                ConfigureLibraryFilterDropdown(ui, dropdown);
+            });
+            ConfigureLibraryFilterDropdown(ui, dropdown);
+            return dropdown;
+        }
+
+        private static void ConfigureLibraryFilterDropdown(ReplayModUiService ui, PopupField<string> dropdown)
+        {
+            if (dropdown == null)
+            {
+                return;
+            }
+
+            PhlFilterDropdownState state = dropdown.userData as PhlFilterDropdownState;
+            if (state == null)
+            {
+                state = new PhlFilterDropdownState();
+                dropdown.userData = state;
+            }
+
+            bool phlMode = ui != null && !ui.IsLocalLibrarySource;
+            state.PhlMode = phlMode;
+            if (phlMode)
+            {
+                state.LogoMap = BuildPhlTeamLogoMap(ui);
+            }
+            else
+            {
+                state.LogoMap.Clear();
+            }
+
+            if (!state.Hooked)
+            {
+                state.Hooked = true;
+                dropdown.RegisterCallback<MouseDownEvent>(delegate
+                {
+                    dropdown.schedule.Execute((Action)delegate
+                    {
+                        ReplayUiTools.ApplyPhlTeamFilterDropdownPopoverLogos(dropdown, ui.PhlLibrary.Logos, state.LogoMap);
+                        RefreshPhlFilterDropdownDisplay(ui, dropdown, state);
+                    }).ExecuteLater(3L);
+                });
+            }
+
+            RefreshPhlFilterDropdownDisplay(ui, dropdown, state);
+        }
+
+        private static void RefreshPhlFilterDropdownDisplay(ReplayModUiService ui, PopupField<string> dropdown, PhlFilterDropdownState state)
+        {
+            if (dropdown == null)
+            {
+                return;
+            }
+
+            bool showLogo = state != null &&
+                state.PhlMode &&
+                ui != null &&
+                ui.PhlLibrary != null &&
+                !string.IsNullOrEmpty(dropdown.value) &&
+                !string.Equals(dropdown.value, "All", StringComparison.OrdinalIgnoreCase);
+
+            string logoKey = dropdown.value;
+            string filterAbbrev;
+            string filterName;
+            ParsePhlTeamFilterValue(dropdown.value, out filterAbbrev, out filterName);
+            if (!string.IsNullOrEmpty(filterAbbrev))
+            {
+                logoKey = filterAbbrev;
+            }
+
+            ReplayUiTools.ApplyPhlTeamFilterDropdownLogo(
+                dropdown,
+                showLogo ? ui.PhlLibrary.Logos : null,
+                showLogo ? state.LogoMap : null,
+                showLogo ? logoKey : null,
+                "PuckReplayModPhlFilterLogo",
+                ReplayUiTools.DropdownTeamLogoSize,
+                6f,
+                4f,
+                2f);
+        }
+
+        private static Dictionary<string, string> BuildPhlTeamLogoMap(ReplayModUiService ui)
+        {
+            Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (ui == null || ui.PhlLibrary == null)
+            {
+                return map;
+            }
+
+            PhlDivisionTeamDirectory directory = ui.PhlLibrary.GetTeamDirectory(ui.ReplayLibrarySource);
+            if (directory != null)
+            {
+                foreach (PhlTeamDirectoryEntry team in directory.Teams)
+                {
+                    if (team == null)
+                    {
+                        continue;
+                    }
+
+                    RegisterPhlTeamLogo(map, team.Abbrev, team.LogoUrl);
+                    if (!string.IsNullOrEmpty(team.Name))
+                    {
+                        RegisterPhlTeamLogo(map, team.Name, team.LogoUrl);
+                    }
+                }
+            }
+
+            List<PhlLibraryEntry> entries = ui.PhlLibrary.GetEntriesForDivision(ui.ReplayLibrarySource);
+            for (int i = 0; i < entries.Count; i++)
+            {
+                RegisterPhlTeamLogo(map, entries[i]);
+            }
+
+            return map;
+        }
+
+        private static void RegisterPhlTeamLogo(Dictionary<string, string> map, PhlLibraryEntry entry)
+        {
+            if (entry == null || map == null)
+            {
+                return;
+            }
+
+            RegisterPhlTeamLogo(map, entry.AwayAbbrev, entry.AwayLogoUrl);
+            RegisterPhlTeamLogo(map, entry.HomeAbbrev, entry.HomeLogoUrl);
+            RegisterPhlTeamLogo(map, entry.BlueAbbrev, entry.BlueKit != null ? FirstNonEmpty(entry.BlueKit.LogoUrl, entry.BlueKit.LogoThumbUrl) : null);
+            RegisterPhlTeamLogo(map, entry.RedAbbrev, entry.RedKit != null ? FirstNonEmpty(entry.RedKit.LogoUrl, entry.RedKit.LogoThumbUrl) : null);
+        }
+
+        private static void RegisterPhlTeamLogo(Dictionary<string, string> map, string abbrev, string url)
+        {
+            if (map == null || string.IsNullOrWhiteSpace(abbrev) || string.IsNullOrEmpty(url))
+            {
+                return;
+            }
+
+            string key = abbrev.Trim().ToUpperInvariant();
+            if (!map.ContainsKey(key))
+            {
+                map[key] = ResolvePhlLogoUrl(url);
+            }
+        }
+
+        private static string FirstNonEmpty(params string[] values)
+        {
+            if (values == null)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < values.Length; i++)
+            {
+                if (!string.IsNullOrEmpty(values[i]))
+                {
+                    return values[i];
+                }
+            }
+
+            return null;
+        }
+
+        private static List<string> GetLibraryFilterChoicesForSource(ReplayModUiService ui)
+        {
+            if (ui != null && !ui.IsLocalLibrarySource)
+            {
+                return GetPhlTeamFilterChoices(ui);
+            }
+
+            return GetLibraryFilterChoices();
+        }
+
+        private static List<string> GetPhlTeamFilterChoices(ReplayModUiService ui)
+        {
+            List<string> choices = new List<string> { "All" };
+            if (ui == null || ui.PhlLibrary == null)
+            {
+                return choices;
+            }
+
+            Dictionary<string, string> abbrevToName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            PhlDivisionTeamDirectory directory = ui.PhlLibrary.GetTeamDirectory(ui.ReplayLibrarySource);
+            if (directory != null)
+            {
+                foreach (PhlTeamDirectoryEntry team in directory.Teams)
+                {
+                    if (team == null || string.IsNullOrEmpty(team.Abbrev))
+                    {
+                        continue;
+                    }
+
+                    abbrevToName[team.Abbrev] = !string.IsNullOrEmpty(team.Name) ? team.Name : team.Abbrev;
+                }
+            }
+
+            List<PhlLibraryEntry> entries = ui.PhlLibrary.GetEntriesForDivision(ui.ReplayLibrarySource);
+            for (int i = 0; i < entries.Count; i++)
+            {
+                CollectPhlTeamNames(entries[i], abbrevToName);
+            }
+
+            SortedSet<string> sortedAbbrevs = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string abbrev in abbrevToName.Keys)
+            {
+                sortedAbbrevs.Add(abbrev);
+            }
+
+            foreach (string abbrev in sortedAbbrevs)
+            {
+                string name;
+                abbrevToName.TryGetValue(abbrev, out name);
+                choices.Add(FormatPhlTeamFilterChoice(abbrev, name));
+            }
+
+            return choices;
+        }
+
+        private static void CollectPhlTeamNames(PhlLibraryEntry entry, Dictionary<string, string> abbrevToName)
+        {
+            if (entry == null || abbrevToName == null)
+            {
+                return;
+            }
+
+            RegisterPhlTeamName(abbrevToName, entry.HomeAbbrev, entry.HomeTeamName);
+            RegisterPhlTeamName(abbrevToName, entry.AwayAbbrev, entry.AwayTeamName);
+            RegisterPhlTeamName(abbrevToName, entry.BlueAbbrev, null);
+            RegisterPhlTeamName(abbrevToName, entry.RedAbbrev, null);
+        }
+
+        private static void RegisterPhlTeamName(Dictionary<string, string> abbrevToName, string abbrev, string name)
+        {
+            if (string.IsNullOrWhiteSpace(abbrev))
+            {
+                return;
+            }
+
+            string key = abbrev.Trim().ToUpperInvariant();
+            if (key.Length < 2 || key.Length > 4 || key.IndexOf(' ') >= 0)
+            {
+                return;
+            }
+
+            string existing;
+            if (!abbrevToName.TryGetValue(key, out existing) || string.IsNullOrEmpty(existing) || string.Equals(existing, key, StringComparison.OrdinalIgnoreCase))
+            {
+                abbrevToName[key] = !string.IsNullOrEmpty(name) ? name.Trim() : key;
+            }
+        }
+
+        private static string FormatPhlTeamFilterChoice(string abbrev, string name)
+        {
+            if (string.IsNullOrEmpty(abbrev))
+            {
+                return name ?? string.Empty;
+            }
+
+            if (string.IsNullOrEmpty(name) || string.Equals(name, abbrev, StringComparison.OrdinalIgnoreCase))
+            {
+                return abbrev.ToUpperInvariant();
+            }
+
+            return abbrev.ToUpperInvariant() + " · " + name;
+        }
+
+        private static void CollectPhlTeams(PhlLibraryEntry entry, SortedSet<string> teams)
+        {
+            if (entry == null || teams == null)
+            {
+                return;
+            }
+
+            AddPhlTeamTricode(teams, entry.HomeAbbrev);
+            AddPhlTeamTricode(teams, entry.AwayAbbrev);
+            AddPhlTeamTricode(teams, entry.BlueAbbrev);
+            AddPhlTeamTricode(teams, entry.RedAbbrev);
+        }
+
+        private static void AddPhlTeamTricode(SortedSet<string> teams, string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return;
+            }
+
+            string trimmed = value.Trim();
+            if (trimmed.Length < 2 || trimmed.Length > 4 || trimmed.IndexOf(' ') >= 0)
+            {
+                return;
+            }
+
+            teams.Add(trimmed.ToUpperInvariant());
+        }
+
+        private static bool ContainsFilterChoice(List<string> choices, string value)
+        {
+            if (choices == null || string.IsNullOrEmpty(value))
+            {
+                return false;
+            }
+
+            for (int i = 0; i < choices.Count; i++)
+            {
+                if (string.Equals(choices[i], value, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static VisualElement CreatePhlReplayRow(ReplayModUiService ui, PhlLibraryEntry entry, HashSet<string> localSaveKeys)
+        {
+            VisualElement container = new VisualElement();
+            container.style.marginBottom = 4f;
+
+            VisualElement row = new VisualElement();
+            row.style.flexDirection = FlexDirection.Row;
+            row.style.alignItems = Align.Center;
+            row.style.paddingLeft = 8f;
+            row.style.paddingRight = 6f;
+            row.style.paddingTop = 6f;
+            row.style.paddingBottom = 6f;
+            row.style.backgroundColor = ReplayUiTools.RowBgColor;
+            row.style.minHeight = 52f;
+            container.Add(row);
+
+            VisualElement details = new VisualElement();
+            details.style.flexGrow = 1f;
+            details.style.flexShrink = 1f;
+            row.Add(details);
+
+            VisualElement titleRow = new VisualElement();
+            titleRow.style.flexDirection = FlexDirection.Row;
+            titleRow.style.alignItems = Align.Center;
+            titleRow.style.flexShrink = 1f;
+            titleRow.style.overflow = Overflow.Hidden;
+            details.Add(titleRow);
+            titleRow.Add(CreatePhlReplayTitle(ui, entry));
+
+            titleRow.Add(CreateSourceBadge(GetPhlDivisionBadge(entry.Division), "PHL remote replay", new Color(0.45f, 0.62f, 0.95f, 1f)));
+            if (entry.RequiresPremium)
+            {
+                titleRow.Add(CreateSourceBadge("PREMIUM", "Requires PHL Premium after Steam sign-in.", new Color(0.95f, 0.75f, 0.35f, 1f)));
+            }
+
+            bool savedLocally = IsPhlEntrySavedLocally(entry, localSaveKeys);
+            if (savedLocally)
+            {
+                titleRow.Add(CreateSourceBadge("SAVED", "Already saved in your Local library.", new Color(0.45f, 0.78f, 0.55f, 1f)));
+            }
+
+            string metaText = BuildPhlEntrySubcaption(entry);
+            if (!string.IsNullOrEmpty(metaText))
+            {
+                details.Add(ReplayUiTools.CreateLibraryRowMetaLabel(metaText));
+            }
+
+            PhlRemoteLibraryService library = ui.PhlLibrary;
+            bool signedIn = library != null && library.AuthState == PhlAuthState.SignedIn;
+            string sessionToken;
+            bool validSession = signedIn && library.TryGetBearerToken(out sessionToken);
+            bool isPremium = validSession && library.IsPremium;
+            bool busy = library != null && (library.DownloadInProgress || library.AuthState == PhlAuthState.Authenticating);
+            string buttonText;
+            if (busy && library != null && library.DownloadInProgress)
+            {
+                buttonText = "…";
+            }
+            else if (savedLocally)
+            {
+                buttonText = "PLAY";
+            }
+            else if (!savedLocally && (!signedIn || !validSession))
+            {
+                buttonText = "SIGN IN";
+            }
+            else if (entry.RequiresPremium && signedIn && !isPremium)
+            {
+                buttonText = "PREMIUM";
+            }
+            else
+            {
+                buttonText = "PLAY";
+            }
+
+            if (!savedLocally)
+            {
+                Button saveButton = ReplayUiTools.CreateButton("SAVE", delegate
+                {
+                    ui.RequestPhlSave(entry);
+                });
+                saveButton.tooltip = !signedIn || !validSession
+                    ? (entry.RequiresPremium
+                        ? "Sign in with Steam, then save this replay to Local."
+                        : "Sign in with Steam (free) to download and save this PUG replay.")
+                    : (entry.RequiresPremium && signedIn && !isPremium
+                        ? "PHL Premium required. Opens the Premium page."
+                        : "Download this PHL replay into your Local library (does not play).");
+                saveButton.style.width = 92f;
+                saveButton.style.minWidth = 92f;
+                saveButton.style.height = ReplayUiTools.LibraryControlHeight;
+                saveButton.style.minHeight = ReplayUiTools.LibraryControlHeight;
+                saveButton.style.marginRight = 6f;
+                saveButton.SetEnabled(entry.Available && !busy);
+                row.Add(saveButton);
+            }
+
+            Button playButton = ReplayUiTools.CreateButton(buttonText, delegate
+            {
+                ui.RequestPhlPlay(entry);
+            });
+            playButton.tooltip = savedLocally
+                ? "Play your saved local copy (Active Premium not required)."
+                : (!signedIn || !validSession
+                ? (entry.RequiresPremium
+                    ? "Sign in with Steam, then subscribe to PHL Premium to play."
+                    : "Sign in with Steam (free) to download and play this PUG replay.")
+                : (entry.RequiresPremium && signedIn && !isPremium
+                    ? "PHL Premium required. Opens the Premium page."
+                    : (ui.Settings != null && ui.Settings.PhlAutoDeleteAfterPlayback
+                        ? "Download this PHL replay, play it, then auto-delete the temp file."
+                        : "Download this PHL replay into Local library and play it.")));
+            playButton.style.width = 92f;
+            playButton.style.minWidth = 92f;
+            playButton.style.height = ReplayUiTools.LibraryControlHeight;
+            playButton.style.minHeight = ReplayUiTools.LibraryControlHeight;
+            playButton.SetEnabled(entry.Available && !busy);
+            row.Add(playButton);
+
+            return container;
+        }
+
+        private static VisualElement CreatePhlReplayTitle(ReplayModUiService ui, PhlLibraryEntry entry)
+        {
+            VisualElement row = new VisualElement();
+            row.style.flexDirection = FlexDirection.Row;
+            row.style.alignItems = Align.Center;
+            row.style.flexShrink = 1f;
+            row.style.overflow = Overflow.Hidden;
+
+            string label = entry != null ? entry.Label : null;
+            if (string.IsNullOrEmpty(label))
+            {
+                label = "Replay";
+            }
+
+            string prefix = null;
+            string matchup = label;
+            int pipe = label.IndexOf(" | ", StringComparison.Ordinal);
+            if (pipe >= 0)
+            {
+                prefix = label.Substring(0, pipe);
+                matchup = label.Substring(pipe + 3);
+            }
+
+            if (!string.IsNullOrEmpty(prefix))
+            {
+                row.Add(ReplayUiTools.CreateLibraryRowTitleLabel(prefix + " | "));
+            }
+
+            Match match = PhlLabelMatchupRegex.Match((matchup ?? string.Empty).Trim());
+            PhlTeamLogoCache cache = ui != null && ui.PhlLibrary != null ? ui.PhlLibrary.Logos : null;
+            if (match.Success)
+            {
+                row.Add(CreatePhlMatchupTeamCaption(cache, entry, match.Groups[1].Value, match.Groups[2].Value));
+                row.Add(ReplayUiTools.CreateLibraryRowTitleLabel(" vs. "));
+                row.Add(CreatePhlMatchupTeamCaption(cache, entry, match.Groups[3].Value, match.Groups[4].Value));
+                return row;
+            }
+
+            row.Add(ReplayUiTools.CreateLibraryRowTitleLabel(matchup));
+            return row;
+        }
+
+        private static VisualElement CreatePhlMatchupTeamCaption(
+            PhlTeamLogoCache cache,
+            PhlLibraryEntry entry,
+            string abbrev,
+            string score)
+        {
+            VisualElement wrap = new VisualElement();
+            wrap.style.flexDirection = FlexDirection.Row;
+            wrap.style.alignItems = Align.Center;
+            wrap.style.flexShrink = 0f;
+
+            string logoUrl = ResolvePhlTeamLogoUrl(entry, abbrev);
+            if (!string.IsNullOrEmpty(logoUrl))
+            {
+                VisualElement logo = ReplayUiTools.CreateInlineTeamLogo(
+                    cache,
+                    logoUrl,
+                    abbrev,
+                    ReplayUiTools.InlineTeamLogoSize);
+                logo.style.marginRight = 4f;
+                wrap.Add(logo);
+            }
+
+            string displayName = ResolvePhlTeamDisplayName(entry, abbrev);
+            wrap.tooltip = !string.IsNullOrEmpty(displayName) && !TeamEquals(displayName, abbrev)
+                ? displayName
+                : abbrev;
+            wrap.Add(ReplayUiTools.CreateLibraryRowTitleLabel((abbrev ?? string.Empty) + " "));
+            wrap.Add(ReplayUiTools.CreateLibraryRowTitleLabel(score ?? string.Empty));
+            return wrap;
+        }
+
+        private static string ResolvePhlTeamDisplayName(PhlLibraryEntry entry, string abbrev)
+        {
+            if (entry == null || string.IsNullOrWhiteSpace(abbrev))
+            {
+                return abbrev;
+            }
+
+            if (TeamEquals(entry.AwayAbbrev, abbrev) && !string.IsNullOrEmpty(entry.AwayTeamName))
+            {
+                return entry.AwayTeamName;
+            }
+
+            if (TeamEquals(entry.HomeAbbrev, abbrev) && !string.IsNullOrEmpty(entry.HomeTeamName))
+            {
+                return entry.HomeTeamName;
+            }
+
+            return abbrev;
+        }
+
+        private static string ResolvePhlTeamLogoUrl(PhlLibraryEntry entry, string abbrev)
+        {
+            if (entry == null || string.IsNullOrWhiteSpace(abbrev))
+            {
+                return null;
+            }
+
+            if (TeamEquals(entry.AwayAbbrev, abbrev))
+            {
+                return ResolvePhlLogoUrl(entry.AwayLogoUrl);
+            }
+
+            if (TeamEquals(entry.HomeAbbrev, abbrev))
+            {
+                return ResolvePhlLogoUrl(entry.HomeLogoUrl);
+            }
+
+            if (TeamEquals(entry.BlueAbbrev, abbrev) && entry.BlueKit != null)
+            {
+                return ResolvePhlLogoUrl(FirstNonEmpty(entry.BlueKit.LogoUrl, entry.BlueKit.LogoThumbUrl));
+            }
+
+            if (TeamEquals(entry.RedAbbrev, abbrev) && entry.RedKit != null)
+            {
+                return ResolvePhlLogoUrl(FirstNonEmpty(entry.RedKit.LogoUrl, entry.RedKit.LogoThumbUrl));
+            }
+
+            return null;
+        }
+
+        private static string ResolvePhlLogoUrl(string raw)
+        {
+            return PhlTeamLogoCache.NormalizeLogoUrl(raw);
+        }
+
+        private static void SortPhlEntries(List<PhlLibraryEntry> entries, ReplayModUiService ui)
+        {
+            if (entries == null || entries.Count < 2)
+            {
+                return;
+            }
+
+            bool ascending = ui != null &&
+                string.Equals(ui.ReplayLibrarySortDirection, "Ascending", StringComparison.OrdinalIgnoreCase);
+            entries.Sort(delegate(PhlLibraryEntry left, PhlLibraryEntry right)
+            {
+                int compare = ComparePhlRecency(left, right);
+                return ascending ? compare : -compare;
+            });
+        }
+
+        private static int ComparePhlRecency(PhlLibraryEntry left, PhlLibraryEntry right)
+        {
+            long leftKey = PhlRecencyKey(left);
+            long rightKey = PhlRecencyKey(right);
+            int compare = leftKey.CompareTo(rightKey);
+            if (compare != 0)
+            {
+                return compare;
+            }
+
+            return string.Compare(left != null ? left.Label : null, right != null ? right.Label : null, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string BuildPhlEntrySubcaption(PhlLibraryEntry entry)
+        {
+            if (entry == null)
+            {
+                return string.Empty;
+            }
+
+            List<string> parts = new List<string>();
+            if (!string.IsNullOrEmpty(entry.GameId))
+            {
+                parts.Add(entry.GameId);
+            }
+
+            if (!string.IsNullOrEmpty(entry.GameDate))
+            {
+                parts.Add(entry.GameDate);
+            }
+
+            return string.Join(" · ", parts.ToArray());
+        }
+
+        private static long PhlRecencyKey(PhlLibraryEntry entry)
+        {
+            if (entry == null)
+            {
+                return 0L;
+            }
+
+            DateTime parsed;
+            if (!string.IsNullOrEmpty(entry.GameDate) && DateTime.TryParse(entry.GameDate, out parsed))
+            {
+                return parsed.Ticks;
+            }
+
+            int week = entry.Week.HasValue ? entry.Week.Value : 0;
+            int day = entry.Day.HasValue ? entry.Day.Value : 0;
+            if (week > 0 || day > 0)
+            {
+                return (week * 10L) + day;
+            }
+
+            return 0L;
+        }
+
+        private static string GetPhlDivisionBadge(string division)
+        {
+            if (string.Equals(division, "D1", StringComparison.OrdinalIgnoreCase))
+            {
+                return "PRO";
+            }
+
+            if (string.Equals(division, "D2", StringComparison.OrdinalIgnoreCase))
+            {
+                return "CONTENDER";
+            }
+
+            if (string.Equals(division, "D3", StringComparison.OrdinalIgnoreCase))
+            {
+                return "PROSPECT";
+            }
+
+            if (string.Equals(division, "PUG", StringComparison.OrdinalIgnoreCase))
+            {
+                return "PUG";
+            }
+
+            return "PHL";
         }
 
         private static List<string> GetLibraryFilterChoices()

@@ -20,11 +20,15 @@ namespace PuckReplayMod
         private readonly List<ReplayEventDto> events = new List<ReplayEventDto>();
         private readonly Dictionary<ulong, PlayerSnapshotPayload> playerStates = new Dictionary<ulong, PlayerSnapshotPayload>();
         private readonly Dictionary<ulong, Player> scoreboardPlayers = new Dictionary<ulong, Player>();
+        // Body instance we last ran ApplyCustomizations for, per recorded client id.
+        // Vanilla re-applies on Team/Role change itself; we only need one pass per new body.
+        private readonly Dictionary<ulong, int> customizedBodyInstanceIds = new Dictionary<ulong, int>();
         private readonly List<ChatMessage> replayChatMessages = new List<ChatMessage>();
 
         private int nextEventIndex;
         private int lastAppliedTick = -1;
         private GameStatePayload gameState;
+        private GoalScoredPayload lastGoalScored;
 
         public static bool IsApplyingReplayGameState { get; private set; }
 
@@ -56,7 +60,35 @@ namespace PuckReplayMod
                 return;
             }
 
+            // Lazy chunk appends are already tick-ordered and always after the loaded window.
+            bool canAppendSorted = this.events.Count == 0 || replayEvents[0] == null ||
+                this.events[this.events.Count - 1] == null ||
+                replayEvents[0].Tick >= this.events[this.events.Count - 1].Tick;
+            if (canAppendSorted)
+            {
+                this.events.AddRange(replayEvents);
+                return;
+            }
+
             this.events.AddRange(replayEvents);
+            this.events.Sort((left, right) => left.Tick.CompareTo(right.Tick));
+        }
+
+        /// <summary>
+        /// Keyframe seek: the native map was rebuilt from a keyframe snapshot plus a chunk range
+        /// that this service never saw. Swap our event list to that same range so clock, score,
+        /// scoreboard, and player roles come from the seek target instead of the old window.
+        /// </summary>
+        public void ReplaceEvents(ReplaySessionData session)
+        {
+            this.Rewind();
+            this.events.Clear();
+            if (session == null || session.Events == null)
+            {
+                return;
+            }
+
+            this.events.AddRange(session.Events);
             this.events.Sort((left, right) => left.Tick.CompareTo(right.Tick));
         }
 
@@ -96,10 +128,13 @@ namespace PuckReplayMod
             this.events.Clear();
             this.playerStates.Clear();
             this.scoreboardPlayers.Clear();
+            this.customizedBodyInstanceIds.Clear();
             this.replayChatMessages.Clear();
             this.nextEventIndex = 0;
             this.lastAppliedTick = -1;
             this.gameState = null;
+            this.lastGoalScored = null;
+            HideScoreAnnouncement();
         }
 
         private void Rewind()
@@ -109,11 +144,14 @@ namespace PuckReplayMod
             RemoveAllReplayObjectsFromPlayerUsernames();
             this.playerStates.Clear();
             this.scoreboardPlayers.Clear();
+            this.customizedBodyInstanceIds.Clear();
             this.ClearChatMessages();
             this.replayChatMessages.Clear();
             this.nextEventIndex = 0;
             this.lastAppliedTick = -1;
             this.gameState = null;
+            this.lastGoalScored = null;
+            HideScoreAnnouncement();
         }
 
         private void ApplyEvent(ReplayEventDto replayEvent)
@@ -131,6 +169,9 @@ namespace PuckReplayMod
                 case "GameState":
                     this.gameState = replayEvent.Payload as GameStatePayload;
                     break;
+                case "GoalScored":
+                    this.lastGoalScored = replayEvent.Payload as GoalScoredPayload;
+                    break;
                 case "ScoreboardSnapshot":
                     this.ApplyScoreboardSnapshot(replayEvent.Payload as ScoreboardSnapshotPayload);
                     break;
@@ -139,6 +180,13 @@ namespace PuckReplayMod
                     break;
                 case "PlayerSpawned":
                     this.TrackPlayer((replayEvent.Payload as PlayerLifecyclePayload)?.Player);
+                    break;
+                case "PlayerBodySpawned":
+                case "PlayerBodyDespawned":
+                    // Server recordings emit no PlayerState events. Recordings that start in
+                    // PositionSelect carry Role=None in the InitialSnapshot and the real role
+                    // first shows up here (faceoff spawn), long before any ScoreboardSnapshot.
+                    this.TrackPlayer((replayEvent.Payload as BodyLifecyclePayload)?.Player);
                     break;
                 case "PlayerDespawned":
                     this.RemovePlayer((replayEvent.Payload as PlayerLifecyclePayload)?.Player);
@@ -217,13 +265,13 @@ namespace PuckReplayMod
                 Username = string.IsNullOrEmpty(payload.Username) ? (FixedString32Bytes?)null : new FixedString32Bytes(payload.Username),
                 Team = ParseNullableEnum<PlayerTeam>(payload.Team),
                 Content = new FixedString512Bytes(payload.Message ?? string.Empty),
-                Timestamp = Utils.GetTimestamp(),
+                Timestamp = TimeUtils.GetTimestamp(),
                 IsQuickChat = payload.IsQuickChat,
                 IsTeamChat = payload.IsTeamChat,
                 IsSystem = payload.IsSystem
             };
 
-            ChatManager chatManager = NetworkBehaviourSingleton<ChatManager>.Instance;
+            ChatManager chatManager = PuckRefs.Find<ChatManager>();
             if (chatManager != null)
             {
                 chatManager.AddChatMessage(chatMessage);
@@ -231,7 +279,7 @@ namespace PuckReplayMod
                 return;
             }
 
-            EventManager.TriggerEvent("Event_OnChatMessageAdded", new Dictionary<string, object>
+            LegacyEvents.Trigger("Event_OnChatMessageAdded", new Dictionary<string, object>
             {
                 {
                     "chatMessage",
@@ -245,26 +293,33 @@ namespace PuckReplayMod
         {
             if (this.gameState == null)
             {
+                HideScoreAnnouncement();
                 return;
             }
 
-            GameManager gameManager = NetworkBehaviourSingleton<GameManager>.Instance;
+            GameManager gameManager = PuckRefs.Find<GameManager>();
             if (gameManager == null)
             {
                 return;
             }
 
+            GamePhase phase = ParseEnum(this.gameState.Phase, GamePhase.None);
             try
             {
                 IsApplyingReplayGameState = true;
                 gameManager.Server_SetGameState(
-                    ParseEnum(this.gameState.Phase, GamePhase.None),
+                    phase,
                     Math.Max(0, this.gameState.Tick),
                     Math.Max(0, this.gameState.Period),
                     Math.Max(0, this.gameState.BlueScore),
                     Math.Max(0, this.gameState.RedScore),
                     this.gameState.IsOvertime);
                 gameManager.Server_StopTicking();
+
+                // Vanilla only hides "BLUE/RED SCORES!" when leaving BlueScore/RedScore.
+                // Live goal detection during playback can show the banner without ever
+                // entering those phases, so keep the announcement synced to recorded phase.
+                this.SyncScoreAnnouncement(phase);
             }
             finally
             {
@@ -272,9 +327,68 @@ namespace PuckReplayMod
             }
         }
 
+        private void SyncScoreAnnouncement(GamePhase phase)
+        {
+            UIAnnouncements announcements = GetAnnouncements();
+            if (announcements == null)
+            {
+                return;
+            }
+
+            if (phase != GamePhase.BlueScore && phase != GamePhase.RedScore)
+            {
+                PuckRefs.HideScore(announcements);
+                return;
+            }
+
+            PlayerTeam team = phase == GamePhase.BlueScore ? PlayerTeam.Blue : PlayerTeam.Red;
+            if (this.lastGoalScored != null)
+            {
+                PlayerTeam goalTeam = ParseEnum(this.lastGoalScored.Team, PlayerTeam.None);
+                if (goalTeam == team || goalTeam == PlayerTeam.None)
+                {
+                    PuckRefs.ShowScore(
+                        announcements,
+                        team,
+                        ResolveReplayPlayer(this.lastGoalScored.Scorer),
+                        ResolveReplayPlayer(this.lastGoalScored.Assist),
+                        ResolveReplayPlayer(this.lastGoalScored.SecondAssist));
+                    return;
+                }
+            }
+
+            PuckRefs.ShowScore(announcements, team, null, null, null);
+        }
+
+        private static void HideScoreAnnouncement()
+        {
+            UIAnnouncements announcements = GetAnnouncements();
+            if (announcements != null)
+            {
+                PuckRefs.HideScore(announcements);
+            }
+        }
+
+        private static UIAnnouncements GetAnnouncements()
+        {
+            UIManager uiManager = PuckRefs.Find<UIManager>();
+            return uiManager != null ? uiManager.GetComponent<UIAnnouncements>() : null;
+        }
+
+        private static Player ResolveReplayPlayer(PlayerSnapshotPayload snapshot)
+        {
+            if (snapshot == null)
+            {
+                return null;
+            }
+
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
+            return playerManager != null ? PlayerRegistry.GetReplayPlayerByClientId(snapshot.OwnerClientId) : null;
+        }
+
         private void ApplyPlayerStates()
         {
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
             if (playerManager == null)
             {
                 return;
@@ -282,7 +396,7 @@ namespace PuckReplayMod
 
             foreach (PlayerSnapshotPayload playerState in this.playerStates.Values)
             {
-                Player replayPlayer = playerManager.GetReplayPlayerByClientId(playerState.OwnerClientId);
+                Player replayPlayer = PlayerRegistry.GetReplayPlayerByClientId(playerState.OwnerClientId);
                 if (replayPlayer == null)
                 {
                     continue;
@@ -295,32 +409,54 @@ namespace PuckReplayMod
 
         private void ApplyPlayerState(Player replayPlayer, PlayerSnapshotPayload playerState)
         {
-            replayPlayer.GameState.Value = BuildPlayerGameState(playerState);
-            replayPlayer.Handedness.Value = ParseEnum(playerState.Handedness, PlayerHandedness.Right);
-            replayPlayer.SteamId.Value = ToFixedString(playerState.SteamId);
-            replayPlayer.Username.Value = ToFixedString(playerState.Username);
-            replayPlayer.Number.Value = playerState.Number;
-            replayPlayer.PatreonLevel.Value = playerState.PatreonLevel;
-            replayPlayer.AdminLevel.Value = playerState.AdminLevel;
-            replayPlayer.Goals.Value = Math.Max(0, playerState.Goals);
-            replayPlayer.Assists.Value = Math.Max(0, playerState.Assists);
-            replayPlayer.IsMuted.Value = playerState.IsMuted;
-            if (playerState.Customization != null)
-            {
-                replayPlayer.CustomizationState.Value = BuildCustomizationState(playerState.Customization);
-            }
-        }
+            PlayerGameState current = replayPlayer.GameState;
+            PlayerGameState desired = BuildPlayerGameState(playerState, current);
+            PlayerCustomizationState customization = playerState.Customization != null
+                ? BuildCustomizationState(playerState.Customization)
+                : replayPlayer.CustomizationState;
+            // Team/Role writes still go through the replicated game state so body and stick
+            // customization re-runs for pads, jersey, and stick skin.
+            replayPlayer.Server_ApplyReplayBodySpawn(
+                desired,
+                customization,
+                playerState.Username ?? string.Empty,
+                playerState.Number);
+            replayPlayer.Server_SetHandedness(ParseEnum(playerState.Handedness, PlayerHandedness.Right));
+            replayPlayer.Server_SetPoints(Math.Max(0, playerState.Goals), Math.Max(0, playerState.Assists));
+            replayPlayer.Server_SetIsMuted(playerState.IsMuted);
+            PuckRefs.SetNetwork(replayPlayer, "steamId", new FixedString32Bytes(playerState.SteamId ?? string.Empty));
+            PuckRefs.SetNetwork(replayPlayer, "supporterLevel", playerState.PatreonLevel);
+            PuckRefs.SetNetwork(replayPlayer, "adminLevel", playerState.AdminLevel);
 
-        private void EnsureScoreboardPlayer(ulong originalOwnerClientId, Player replayPlayer)
-        {
-            UIManager uiManager = MonoBehaviourSingleton<UIManager>.Instance;
-            if (uiManager == null || uiManager.Scoreboard == null || this.scoreboardPlayers.ContainsKey(originalOwnerClientId))
+            // One ApplyCustomizations pass per new body only. Running it every frame for every
+            // replay player was the constant playback cost (texture/text rebinds plus TRL hooks).
+            PlayerBody body = replayPlayer.PlayerBody;
+            if (body == null || replayPlayer.Team == PlayerTeam.None || replayPlayer.Role == PlayerRole.None)
             {
                 return;
             }
 
-            uiManager.Scoreboard.AddPlayer(replayPlayer);
-            uiManager.Scoreboard.StylePlayer(replayPlayer);
+            int bodyInstanceId = PuckRefs.ObjectId(body);
+            int appliedInstanceId;
+            if (this.customizedBodyInstanceIds.TryGetValue(playerState.OwnerClientId, out appliedInstanceId) &&
+                appliedInstanceId == bodyInstanceId)
+            {
+                return;
+            }
+
+            this.customizedBodyInstanceIds[playerState.OwnerClientId] = bodyInstanceId;
+            body.ApplyCustomizations();
+        }
+
+        private void EnsureScoreboardPlayer(ulong originalOwnerClientId, Player replayPlayer)
+        {
+            UIManager uiManager = PuckRefs.Find<UIManager>();
+            if (uiManager == null || uiManager.GetComponent<UIScoreboard>() == null || this.scoreboardPlayers.ContainsKey(originalOwnerClientId))
+            {
+                return;
+            }
+
+            PuckRefs.MarkViewDirty(uiManager.GetComponent<UIScoreboard>());
             this.scoreboardPlayers[originalOwnerClientId] = replayPlayer;
         }
 
@@ -335,18 +471,18 @@ namespace PuckReplayMod
 
         private void RemoveScoreboardPlayer(ulong originalOwnerClientId)
         {
-            UIManager uiManager = MonoBehaviourSingleton<UIManager>.Instance;
+            UIManager uiManager = PuckRefs.Find<UIManager>();
             Player replayPlayer;
             this.scoreboardPlayers.TryGetValue(originalOwnerClientId, out replayPlayer);
             if (replayPlayer == null)
             {
-                PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
-                replayPlayer = playerManager != null ? playerManager.GetReplayPlayerByClientId(originalOwnerClientId) : null;
+                PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
+                replayPlayer = playerManager != null ? PlayerRegistry.GetReplayPlayerByClientId(originalOwnerClientId) : null;
             }
 
-            if (uiManager != null && uiManager.Scoreboard != null && replayPlayer != null)
+            if (uiManager != null && uiManager.GetComponent<UIScoreboard>() != null && replayPlayer != null)
             {
-                uiManager.Scoreboard.RemovePlayer(replayPlayer);
+                PuckRefs.MarkViewDirty(uiManager.GetComponent<UIScoreboard>());
             }
 
             this.scoreboardPlayers.Remove(originalOwnerClientId);
@@ -354,13 +490,13 @@ namespace PuckReplayMod
 
         public static void RemoveAllReplayPlayersFromScoreboard()
         {
-            UIManager uiManager = MonoBehaviourSingleton<UIManager>.Instance;
-            if (uiManager == null || uiManager.Scoreboard == null || ScoreboardPlayerMapField == null)
+            UIManager uiManager = PuckRefs.Find<UIManager>();
+            if (uiManager == null || uiManager.GetComponent<UIScoreboard>() == null || ScoreboardPlayerMapField == null)
             {
                 return;
             }
 
-            Dictionary<Player, VisualElement> playerRows = ScoreboardPlayerMapField.GetValue(uiManager.Scoreboard) as Dictionary<Player, VisualElement>;
+            Dictionary<Player, VisualElement> playerRows = ScoreboardPlayerMapField.GetValue(uiManager.GetComponent<UIScoreboard>()) as Dictionary<Player, VisualElement>;
             if (playerRows == null || playerRows.Count == 0)
             {
                 return;
@@ -389,13 +525,13 @@ namespace PuckReplayMod
 
         public static void RemoveLocalNonReplayPlayerFromScoreboard()
         {
-            UIManager uiManager = MonoBehaviourSingleton<UIManager>.Instance;
-            if (uiManager == null || uiManager.Scoreboard == null || ScoreboardPlayerMapField == null)
+            UIManager uiManager = PuckRefs.Find<UIManager>();
+            if (uiManager == null || uiManager.GetComponent<UIScoreboard>() == null || ScoreboardPlayerMapField == null)
             {
                 return;
             }
 
-            Dictionary<Player, VisualElement> playerRows = ScoreboardPlayerMapField.GetValue(uiManager.Scoreboard) as Dictionary<Player, VisualElement>;
+            Dictionary<Player, VisualElement> playerRows = ScoreboardPlayerMapField.GetValue(uiManager.GetComponent<UIScoreboard>()) as Dictionary<Player, VisualElement>;
             if (playerRows == null || playerRows.Count == 0)
             {
                 return;
@@ -424,26 +560,26 @@ namespace PuckReplayMod
 
         public static void RemoveAllReplayObjectsFromMinimap()
         {
-            UIManager uiManager = MonoBehaviourSingleton<UIManager>.Instance;
-            if (uiManager == null || uiManager.Minimap == null)
+            UIManager uiManager = PuckRefs.Find<UIManager>();
+            if (uiManager == null || uiManager.GetComponent<UIMinimap>() == null)
             {
                 return;
             }
 
-            RemoveReplayMinimapPlayerBodies(uiManager.Minimap);
-            RemoveReplayMinimapSticks(uiManager.Minimap);
-            RemoveReplayMinimapPucks(uiManager.Minimap);
+            RemoveReplayMinimapPlayerBodies(uiManager.GetComponent<UIMinimap>());
+            RemoveReplayMinimapSticks(uiManager.GetComponent<UIMinimap>());
+            RemoveReplayMinimapPucks(uiManager.GetComponent<UIMinimap>());
         }
 
         public static void RemoveAllReplayObjectsFromPlayerUsernames()
         {
-            UIManager uiManager = MonoBehaviourSingleton<UIManager>.Instance;
-            if (uiManager == null || uiManager.Usernames == null || UsernamesPlayerBodyMapField == null)
+            UIManager uiManager = PuckRefs.Find<UIManager>();
+            if (uiManager == null || uiManager.GetComponent<UIUsernames>() == null || UsernamesPlayerBodyMapField == null)
             {
                 return;
             }
 
-            Dictionary<PlayerBody, VisualElement> playerBodyRows = UsernamesPlayerBodyMapField.GetValue(uiManager.Usernames) as Dictionary<PlayerBody, VisualElement>;
+            Dictionary<PlayerBody, VisualElement> playerBodyRows = UsernamesPlayerBodyMapField.GetValue(uiManager.GetComponent<UIUsernames>()) as Dictionary<PlayerBody, VisualElement>;
             if (playerBodyRows == null || playerBodyRows.Count == 0)
             {
                 return;
@@ -472,43 +608,15 @@ namespace PuckReplayMod
 
         public static void EnsureReplayObjectsOnMinimap()
         {
-            UIManager uiManager = MonoBehaviourSingleton<UIManager>.Instance;
-            if (uiManager == null || uiManager.Minimap == null)
+            UIManager uiManager = PuckRefs.Find<UIManager>();
+            if (uiManager == null || uiManager.GetComponent<UIMinimap>() == null)
             {
                 return;
             }
 
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
-            if (playerManager != null)
-            {
-                foreach (Player player in playerManager.GetReplayPlayers())
-                {
-                    if (player != null && player.PlayerBody != null)
-                    {
-                        uiManager.Minimap.AddPlayerBody(player.PlayerBody);
-                        uiManager.Minimap.StylePlayer(player.PlayerBody);
-                    }
-
-                    if (player != null && player.Stick != null)
-                    {
-                        uiManager.Minimap.AddStick(player.Stick);
-                    }
-                }
-            }
-
-            PuckManager puckManager = MonoBehaviourSingleton<PuckManager>.Instance;
-            if (puckManager != null)
-            {
-                foreach (Puck puck in puckManager.GetReplayPucks())
-                {
-                    if (puck != null)
-                    {
-                        uiManager.Minimap.AddPuck(puck);
-                    }
-                }
-            }
-
-            ForceMinimapUpdate(uiManager.Minimap);
+            // Minimap, usernames, and pucks reconcile from PlayerRegistry and PuckRegistry,
+            // including replay bodies. Marking dirty is enough to pull the new objects in.
+            PuckRefs.MarkViewDirty(uiManager.GetComponent<UIMinimap>());
         }
 
         private static void ForceMinimapUpdate(UIMinimap minimap)
@@ -639,7 +747,7 @@ namespace PuckReplayMod
 
             try
             {
-                return player.IsReplay != null && player.IsReplay.Value;
+                return player.IsReplay;
             }
             catch
             {
@@ -656,7 +764,7 @@ namespace PuckReplayMod
 
             try
             {
-                return player.IsLocalPlayer && (player.IsReplay == null || !player.IsReplay.Value);
+                return player.IsLocalPlayer && (!player.IsReplay);
             }
             catch
             {
@@ -673,7 +781,7 @@ namespace PuckReplayMod
 
             try
             {
-                return body.Player.IsReplay != null && body.Player.IsReplay.Value;
+                return body.Player != null && body.Player.IsReplay;
             }
             catch
             {
@@ -690,7 +798,7 @@ namespace PuckReplayMod
 
             try
             {
-                return puck.IsReplay != null && puck.IsReplay.Value;
+                return puck.IsReplay;
             }
             catch
             {
@@ -700,7 +808,7 @@ namespace PuckReplayMod
 
         private void ClearChatMessages()
         {
-            ChatManager chatManager = NetworkBehaviourSingleton<ChatManager>.Instance;
+            ChatManager chatManager = PuckRefs.Find<ChatManager>();
             if (chatManager != null)
             {
                 chatManager.ClearChatMessages();
@@ -709,23 +817,31 @@ namespace PuckReplayMod
 
             if (this.replayChatMessages.Count > 0)
             {
-                EventManager.TriggerEvent("Event_OnChatMessagesCleared", null);
+                LegacyEvents.Trigger("Event_OnChatMessagesCleared", null);
             }
         }
 
-        private static PlayerGameState BuildPlayerGameState(PlayerSnapshotPayload player)
+        private static PlayerGameState BuildPlayerGameState(PlayerSnapshotPayload player, PlayerGameState current)
         {
             PlayerPhase phase = ParseEnum(player != null ? player.Phase : null, PlayerPhase.Play);
-            PlayerTeam team = ParseEnum(player != null ? player.Team : null, PlayerTeam.Spectator);
-            PlayerRole role = ParseEnum(player != null ? player.Role : null, PlayerRole.Attacker);
+            PlayerTeam team = ParseEnum(player != null ? player.Team : null, PlayerTeam.None);
+            PlayerRole role = ParseEnum(player != null ? player.Role : null, PlayerRole.None);
             if (phase == PlayerPhase.None || phase == PlayerPhase.TeamSelect || phase == PlayerPhase.PositionSelect)
             {
                 phase = PlayerPhase.Play;
             }
 
+            // A snapshot with Role/Team=None (PositionSelect, pre-faceoff) carries no information.
+            // Keep whatever the native ReplayPlayback spawn already set (it uses the body-spawn
+            // GameState, which is correct) instead of forcing Attacker and stripping goalie pads.
             if (role == PlayerRole.None)
             {
-                role = PlayerRole.Attacker;
+                role = current.Role != PlayerRole.None ? current.Role : PlayerRole.Attacker;
+            }
+
+            if (team == PlayerTeam.None)
+            {
+                team = current.Team != PlayerTeam.None ? current.Team : PlayerTeam.Spectator;
             }
 
             return new PlayerGameState

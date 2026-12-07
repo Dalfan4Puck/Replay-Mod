@@ -8,14 +8,14 @@ namespace PuckReplayMod
 {
     internal sealed class Puck1235ReplayAdapter
     {
-        private static readonly FieldInfo TickField = AccessTools.Field(typeof(ReplayPlayer), "tick");
-        private static readonly FieldInfo RecordingField = AccessTools.Field(typeof(ReplayPlayer), "recording");
-        private static readonly FieldInfo EventIndexField = AccessTools.Field(typeof(ReplayPlayer), "eventIndex");
-        private static readonly FieldInfo BindingsField = AccessTools.Field(typeof(ReplayPlayer), "bindings");
-        private static readonly FieldInfo PuckMapField = AccessTools.Field(typeof(ReplayPlayer), "pucksByRecordedNetworkObjectId");
-        private static readonly MethodInfo ApplyEventsMethod = AccessTools.Method(typeof(ReplayPlayer), "Server_ApplyEvents");
-        private static readonly MethodInfo ApplyStateSamplesMethod = AccessTools.Method(typeof(ReplayPlayer), "Server_ApplyStateSamples");
-        private static readonly MethodInfo DrivePosesMethod = AccessTools.Method(typeof(ReplayPlayer), "Server_DrivePoses");
+        private static readonly FieldInfo TickField = AccessTools.Field(typeof(ReplayPlayback), "tick");
+        private static readonly FieldInfo RecordingField = AccessTools.Field(typeof(ReplayPlayback), "recording");
+        private static readonly FieldInfo EventIndexField = AccessTools.Field(typeof(ReplayPlayback), "eventIndex");
+        private static readonly FieldInfo BindingsField = AccessTools.Field(typeof(ReplayPlayback), "bindings");
+        private static readonly FieldInfo PuckMapField = AccessTools.Field(typeof(ReplayPlayback), "pucksByRecordedNetworkObjectId");
+        private static readonly MethodInfo ApplyEventsMethod = AccessTools.Method(typeof(ReplayPlayback), "Server_ApplyEvents");
+        private static readonly MethodInfo ApplyStateSamplesMethod = AccessTools.Method(typeof(ReplayPlayback), "Server_ApplyStateSamples");
+        private static readonly MethodInfo DrivePosesMethod = AccessTools.Method(typeof(ReplayPlayback), "Server_DrivePoses");
 
         private readonly Dictionary<ulong, BodyTracks> bodyTracks = new Dictionary<ulong, BodyTracks>();
         private readonly List<BodyTracks> allBodyTracks = new List<BodyTracks>();
@@ -48,14 +48,14 @@ namespace PuckReplayMod
                 }
 
                 List<string> missing = new List<string>();
-                AddMissing(missing, TickField, "ReplayPlayer.tick");
-                AddMissing(missing, RecordingField, "ReplayPlayer.recording");
-                AddMissing(missing, EventIndexField, "ReplayPlayer.eventIndex");
-                AddMissing(missing, BindingsField, "ReplayPlayer.bindings");
-                AddMissing(missing, PuckMapField, "ReplayPlayer.pucksByRecordedNetworkObjectId");
-                AddMissing(missing, ApplyEventsMethod, "ReplayPlayer.Server_ApplyEvents");
-                AddMissing(missing, ApplyStateSamplesMethod, "ReplayPlayer.Server_ApplyStateSamples");
-                AddMissing(missing, DrivePosesMethod, "ReplayPlayer.Server_DrivePoses");
+                AddMissing(missing, TickField, "ReplayPlayback.tick");
+                AddMissing(missing, RecordingField, "ReplayPlayback.recording");
+                AddMissing(missing, EventIndexField, "ReplayPlayback.eventIndex");
+                AddMissing(missing, BindingsField, "ReplayPlayback.bindings");
+                AddMissing(missing, PuckMapField, "ReplayPlayback.pucksByRecordedNetworkObjectId");
+                AddMissing(missing, ApplyEventsMethod, "ReplayPlayback.Server_ApplyEvents");
+                AddMissing(missing, ApplyStateSamplesMethod, "ReplayPlayback.Server_ApplyStateSamples");
+                AddMissing(missing, DrivePosesMethod, "ReplayPlayback.Server_DrivePoses");
                 return string.Join(", ", missing.ToArray());
             }
         }
@@ -109,7 +109,7 @@ namespace PuckReplayMod
             this.recording.TickCount = Math.Max(this.recording.TickCount, requiredTickCount);
         }
 
-        public bool Start(ReplayPlayer player, int fromTick)
+        public bool Start(ReplayPlayback player, int fromTick)
         {
             if (!IsCompatible || player == null || this.recording == null || this.recording.TickCount <= 0)
             {
@@ -126,7 +126,7 @@ namespace PuckReplayMod
             return player.IsReplaying;
         }
 
-        public int GetTick(ReplayPlayer player)
+        public int GetTick(ReplayPlayback player)
         {
             if (player == null || TickField == null)
             {
@@ -137,7 +137,7 @@ namespace PuckReplayMod
             return value is int ? (int)value : 0;
         }
 
-        public void SetTick(ReplayPlayer player, int tick)
+        public void SetTick(ReplayPlayback player, int tick)
         {
             if (player != null && TickField != null)
             {
@@ -145,7 +145,7 @@ namespace PuckReplayMod
             }
         }
 
-        public bool ApplyTick(ReplayPlayer player, int tick)
+        public bool ApplyTick(ReplayPlayback player, int tick)
         {
             if (!IsCompatible || player == null || !player.IsReplaying)
             {
@@ -174,7 +174,7 @@ namespace PuckReplayMod
             }
         }
 
-        public bool DriveInterpolatedPoses(ReplayPlayer player, int currentTick, float fraction)
+        public bool DriveInterpolatedPoses(ReplayPlayback player, int currentTick, float fraction)
         {
             if (!IsCompatible || player == null || !player.IsReplaying || BindingsField == null)
             {
@@ -218,7 +218,7 @@ namespace PuckReplayMod
             return true;
         }
 
-        public Puck GetReplayPuck(ReplayPlayer player, ulong recordedNetworkObjectId)
+        public Puck GetReplayPuck(ReplayPlayback player, ulong recordedNetworkObjectId)
         {
             if (player == null || PuckMapField == null)
             {
@@ -266,7 +266,7 @@ namespace PuckReplayMod
                 spawned.InputTrack = tracks.Input;
                 this.bodyTracks[spawned.OwnerClientId] = tracks;
                 this.allBodyTracks.Add(tracks);
-                this.recording.AddEvent(tick, eventName, spawned);
+                this.recording.AddEvent(tick, VanillaReplayEvent(eventName), spawned);
                 return;
             }
 
@@ -276,7 +276,7 @@ namespace PuckReplayMod
                 ReplayTrack<ReplayPoseSample> track = new ReplayTrack<ReplayPoseSample>(0);
                 spawned.PoseTrack = track;
                 this.stickTracks[spawned.OwnerClientId] = track;
-                this.recording.AddEvent(tick, eventName, spawned);
+                this.recording.AddEvent(tick, VanillaReplayEvent(eventName), spawned);
                 return;
             }
 
@@ -286,13 +286,13 @@ namespace PuckReplayMod
                 ReplayTrack<ReplayPoseSample> track = new ReplayTrack<ReplayPoseSample>(0);
                 spawned.PoseTrack = track;
                 this.puckTracks[spawned.NetworkObjectId] = track;
-                this.recording.AddEvent(tick, eventName, spawned);
+                this.recording.AddEvent(tick, VanillaReplayEvent(eventName), spawned);
                 return;
             }
 
             if (IsSupportedDiscreteEvent(eventName))
             {
-                this.recording.AddEvent(tick, eventName, eventData);
+                this.recording.AddEvent(tick, VanillaReplayEvent(eventName), eventData);
                 this.RemoveDespawnedTracks(tick, eventName, eventData);
             }
         }
@@ -322,6 +322,10 @@ namespace PuckReplayMod
             tracks.ExtendedState.Append(tick, new ExtendedBodyState
             {
                 HasFallen = move.HasFallen,
+                HasBodyState = move.HasBodyState,
+                IsSliding = move.IsSliding,
+                IsExtendedLeft = move.IsExtendedLeft,
+                IsExtendedRight = move.IsExtendedRight,
                 HasLegPads = move.HasLegPads,
                 LeftPadState = move.LeftPadState,
                 RightPadState = move.RightPadState,
@@ -370,7 +374,7 @@ namespace PuckReplayMod
 
         private void ApplyExtendedBodyAndInputState(int tick)
         {
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
             if (playerManager == null)
             {
                 return;
@@ -384,7 +388,7 @@ namespace PuckReplayMod
                     continue;
                 }
 
-                Player player = playerManager.GetReplayPlayerByClientId(tracks.OwnerClientId);
+                Player player = PlayerRegistry.GetReplayPlayerByClientId(tracks.OwnerClientId);
                 if (player == null || player.PlayerBody == null)
                 {
                     continue;
@@ -402,7 +406,11 @@ namespace PuckReplayMod
                         state.LeftPadLocalPosition,
                         state.LeftPadLocalRotation,
                         state.RightPadLocalPosition,
-                        state.RightPadLocalRotation);
+                        state.RightPadLocalRotation,
+                        state.HasBodyState,
+                        state.IsSliding,
+                        state.IsExtendedLeft,
+                        state.IsExtendedRight);
                 }
 
                 ReplayPlayerInputSample input;
@@ -429,7 +437,7 @@ namespace PuckReplayMod
 
         private void ApplyInterpolatedPadPoses(int fromTick, int toTick, float interpolation)
         {
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
             if (playerManager == null)
             {
                 return;
@@ -444,14 +452,34 @@ namespace PuckReplayMod
                 }
 
                 ExtendedBodyState fromState;
-                if (!tracks.ExtendedState.TryGetAtOrBefore(fromTick, out fromState) || !fromState.HasLegPads)
+                if (!tracks.ExtendedState.TryGetAtOrBefore(fromTick, out fromState))
                 {
                     continue;
                 }
 
-                Player player = playerManager.GetReplayPlayerByClientId(tracks.OwnerClientId);
+                Player player = PlayerRegistry.GetReplayPlayerByClientId(tracks.OwnerClientId);
                 if (player == null)
                 {
+                    continue;
+                }
+
+                if (!fromState.HasLegPads)
+                {
+                    // Pre-v8: no pad channels — synthesize from recorded slide/extend flags.
+                    ReplayGoaliePadCapture.ApplyFromExtended(
+                        player,
+                        fromState.HasFallen,
+                        false,
+                        0,
+                        0,
+                        Vector3.zero,
+                        Quaternion.identity,
+                        Vector3.zero,
+                        Quaternion.identity,
+                        fromState.HasBodyState,
+                        fromState.IsSliding,
+                        fromState.IsExtendedLeft,
+                        fromState.IsExtendedRight);
                     continue;
                 }
 
@@ -470,7 +498,11 @@ namespace PuckReplayMod
                     Vector3.Lerp(fromState.LeftPadLocalPosition, toState.LeftPadLocalPosition, interpolation),
                     Quaternion.Slerp(fromState.LeftPadLocalRotation, toState.LeftPadLocalRotation, interpolation),
                     Vector3.Lerp(fromState.RightPadLocalPosition, toState.RightPadLocalPosition, interpolation),
-                    Quaternion.Slerp(fromState.RightPadLocalRotation, toState.RightPadLocalRotation, interpolation));
+                    Quaternion.Slerp(fromState.RightPadLocalRotation, toState.RightPadLocalRotation, interpolation),
+                    false,
+                    false,
+                    false,
+                    false);
             }
         }
 
@@ -506,6 +538,17 @@ namespace PuckReplayMod
 
             tracks.EndTick = Math.Max(tracks.StartTick, tick - 1);
             this.bodyTracks.Remove(ownerClientId);
+        }
+
+        private static ReplayEventType VanillaReplayEvent(string eventName)
+        {
+            ReplayEventType type;
+            if (Enum.TryParse(eventName, out type))
+            {
+                return type;
+            }
+
+            return ReplayEventType.PlayerSpawned;
         }
 
         private static bool IsSupportedDiscreteEvent(string eventName)
@@ -571,6 +614,10 @@ namespace PuckReplayMod
         private struct ExtendedBodyState
         {
             public bool HasFallen;
+            public bool HasBodyState;
+            public bool IsSliding;
+            public bool IsExtendedLeft;
+            public bool IsExtendedRight;
             public bool HasLegPads;
             public byte LeftPadState;
             public byte RightPadState;

@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -23,9 +24,14 @@ namespace PuckReplayMod
         private readonly List<Button> sectionButtons = new List<Button>();
         private readonly Dictionary<string, ulong> playbackCameraTargets = new Dictionary<string, ulong>();
         private readonly Dictionary<VisualElement, StyleEnum<Visibility>> captureHiddenElements = new Dictionary<VisualElement, StyleEnum<Visibility>>();
+        private readonly ReplayCaptureWorldVisibility captureWorldVisibility = new ReplayCaptureWorldVisibility();
+        private readonly ReplayClosestPlayerVisibility closestPlayerVisibility = new ReplayClosestPlayerVisibility();
+        private readonly ReplayStickVisibility stickVisibility = new ReplayStickVisibility();
+        private readonly ReplayVanillaStickOverride vanillaStickOverride = new ReplayVanillaStickOverride();
         private readonly List<string> sectionNames = new List<string>
         {
             "Library",
+            "Guide",
             "Recording",
             "Playback",
             "Display / Interface",
@@ -34,6 +40,15 @@ namespace PuckReplayMod
             "Advanced",
             "About / Updates"
         };
+        private readonly PhlRemoteLibraryService phlLibrary;
+        private readonly PhlReplayJerseyService phlJerseys = new PhlReplayJerseyService();
+        private bool lastPlaybackActiveForJerseys;
+        private int lastPhlCatalogRevision = -1;
+        private string lastPhlStatusMessage;
+        private bool lastPhlDownloadInProgress;
+        private float lastPhlDownloadProgress = -1f;
+        private PhlAuthState lastPhlAuthState = PhlAuthState.SignedOut;
+        private bool lastPhlIsPremium;
 
         private VisualElement root;
         private VisualElement managerPanel;
@@ -46,8 +61,22 @@ namespace PuckReplayMod
         private Label playbackTimelineTooltip;
         private Button playbackPlayPauseButton;
         private Button playbackCaptureModeButton;
+        private Button playbackPhotoModeButton;
+        private VisualElement playbackPhotoMenu;
+        private Button playbackPhotoMenuItemPhoto;
+        private Button playbackPhotoMenuItemClosest;
+        private Button playbackPhotoMenuItemBodies;
+        private Button playbackPhotoMenuItemHideSticks;
+        private Button playbackPhotoMenuItemVanillaSticks;
+        private Button playbackPhotoMenuItemJersey;
+        private bool playbackPhotoMenuOpen;
+        private bool playbackPhotoMenuOutsideHooked;
         private PlaybackPlayPauseIcon playbackPlayPauseIcon;
         private Label playbackTimeLabel;
+        private Label playbackTimeElapsedLabel;
+        private Label playbackTimeTotalLabel;
+        private Button playbackKeysHelpButton;
+        private VisualElement playbackKeysHelpOverlay;
         private PopupField<string> playbackSpeedDropdown;
         private PopupField<string> playbackGameDropdown;
         private PopupField<string> playbackCameraModeDropdown;
@@ -55,7 +84,6 @@ namespace PuckReplayMod
         private Label statusLabel;
         private Label timelineLabel;
         private bool isManagerVisible;
-        private bool playbackUiInputActive;
         private bool playbackUiMouseRequiredApplied;
         private bool mainMenuButtonAttached;
         private bool pauseMenuButtonAttached;
@@ -71,8 +99,12 @@ namespace PuckReplayMod
         private bool replayLibraryStatusIsError;
         private string replayLibrarySearchText = string.Empty;
         private string replayLibraryFilterMode = "All";
+        private bool replayLibraryOnlyMyGames;
         private string replayLibrarySortCategory = "Recorded date";
         private string replayLibrarySortDirection = "Descending";
+        private string replayLibrarySource = "Local";
+        private string replayLibrarySeason = ReplayModConstants.PhlLibrarySeasonS5;
+        private readonly List<Button> librarySourceButtons = new List<Button>();
         private float nextReplayIndexRealtime;
         private float playbackDropdownInteractionUntil;
         private float nextPlaybackUiDebugRealtime;
@@ -95,6 +127,9 @@ namespace PuckReplayMod
         private Label updateStatusLabel;
         private Label updatePatchNotesLabel;
         private Button updateBadgeButton;
+        private Label premiumStatusLabel;
+        private Button premiumBadgeButton;
+        private Button premiumSignOutButton;
         private Button storageBadgeButton;
         private ReplayUpdateStatus updateStatus = ReplayUpdateStatus.Unknown;
         private string updateStatusMessage = "Check whether a newer Replay Mod version is available.";
@@ -102,22 +137,45 @@ namespace PuckReplayMod
         private string updateDownloadUrl;
         private bool hasStartedAutomaticUpdateCheck;
         private bool captureModeActive;
+        private bool closestPlayerOnlyActive;
+        private bool hideSticksActive;
+        private bool vanillaSticksActive;
         private Action heldPlaybackControlAction;
         private float nextHeldPlaybackControlRealtime;
         private bool suppressNextPlaybackControlClick;
         private float suppressNextPlaybackControlClickUntil;
         private string loadedPlaybackTimelineFilePath;
+        private bool playbackTimelineIndexConfirmed;
         private readonly List<PlaybackTimelineMarkerData> playbackTimelineMarkers = new List<PlaybackTimelineMarkerData>();
         private readonly Dictionary<string, ReplayGameSegmentSummary> playbackGameSegments = new Dictionary<string, ReplayGameSegmentSummary>();
         private readonly Dictionary<string, VisualElement> playbackGameSegmentHighlights = new Dictionary<string, VisualElement>();
         private string selectedPlaybackGameChoice = "Full replay";
+        private bool screenshotCaptureInProgress;
+        private bool screenshotHidePlaybackUi;
+        private bool pendingScreenshotAfterAuth;
+        private PhlLibraryEntry pendingPhlPlayEntry;
+        private PhlLibraryEntry pendingPhlSaveEntry;
+        private PhlPhotoTeamContext activePhotoTeamContext;
+        private string photoStatusMessage = string.Empty;
+        private float photoStatusClearRealtime;
+        private Label playbackPhotoStatusLabel;
 
         internal ReplayModSettings Settings { get { return this.settings; } }
         internal ClientReplayRecorder Recorder { get { return this.recorder; } }
         internal ReplayStorageService Storage { get { return this.storage; } }
         internal ReplayFileReader Reader { get { return this.reader; } }
         internal ReplayPlaybackService Playback { get { return this.playback; } }
+        internal PhlRemoteLibraryService PhlLibrary { get { return this.phlLibrary; } }
         internal VisualElement ReplayList { get; set; }
+        internal Button PhlAuthButton { get; set; }
+        internal Button PhlCancelDownloadButton { get; set; }
+        internal Label PhlAuthLabel { get; set; }
+        internal Label PhlStatusLabel { get; set; }
+        internal Label PhlProgressLabel { get; set; }
+        internal VisualElement PhlList { get; set; }
+        internal VisualElement PhlAuthBar { get; set; }
+        internal PopupField<string> LibraryFilterDropdown { get; set; }
+        internal Button LibraryOnlyMyGamesButton { get; set; }
         internal Label StorageLabel { get; set; }
         internal Label StorageUsageLabel { get; set; }
         internal Label StorageRecoveryLabel { get; set; }
@@ -131,8 +189,11 @@ namespace PuckReplayMod
         internal bool ReplayLibraryStatusIsError { get { return this.replayLibraryStatusIsError; } }
         internal string ReplayLibrarySearchText { get { return this.replayLibrarySearchText; } }
         internal string ReplayLibraryFilterMode { get { return this.replayLibraryFilterMode; } }
+        internal bool ReplayLibraryOnlyMyGames { get { return this.replayLibraryOnlyMyGames; } }
         internal string ReplayLibrarySortCategory { get { return this.replayLibrarySortCategory; } }
         internal string ReplayLibrarySortDirection { get { return this.replayLibrarySortDirection; } }
+        internal string ReplayLibrarySource { get { return this.replayLibrarySource; } }
+        internal string ReplayLibrarySeason { get { return this.replayLibrarySeason; } }
 
         public ReplayModUiService(ReplayModSettings settings, ClientReplayRecorder recorder, ReplayStorageService storage, ReplayFileReader reader, ReplayPlaybackService playback)
         {
@@ -141,39 +202,63 @@ namespace PuckReplayMod
             this.storage = storage;
             this.reader = reader;
             this.playback = playback;
+            this.phlLibrary = new PhlRemoteLibraryService(storage);
+            this.replayLibrarySeason = ReplayModSettings.NormalizePhlLibrarySeason(
+                settings != null ? settings.PhlLibrarySeason : ReplayModConstants.PhlLibrarySeasonS5);
+            this.phlLibrary.ConfigureLibrarySeason(ReplayModSettings.PhlLibrarySeasonNumber(this.replayLibrarySeason));
             this.recorder.RecordingStateChanged += this.RefreshStatusIndicator;
             this.recorder.TickAdvanced += this.RefreshStatusIndicator;
         }
 
         public void Initialize()
         {
-            EventManager.AddEventListener("Event_OnClientStarted", this.Event_HideManager);
-            EventManager.AddEventListener("Event_OnClientStopped", this.Event_HideManager);
-            EventManager.AddEventListener("Event_OnMainMenuShow", this.Event_OnMainMenuShow);
-            EventManager.AddEventListener("Event_OnMainMenuHide", this.Event_OnMainMenuHide);
-            EventManager.AddEventListener("Event_OnMainMenuClickPlay", this.Event_HideManager);
-            EventManager.AddEventListener("Event_OnPauseMenuClickSelectTeam", this.Event_HideManager);
-            EventManager.AddEventListener("Event_OnPauseMenuClickSelectPosition", this.Event_HideManager);
-            EventManager.AddEventListener("Event_OnPauseMenuClickServerBrowser", this.Event_HideManager);
-            EventManager.AddEventListener("Event_OnPauseMenuClickDisconnect", this.Event_HideManager);
-            EventManager.AddEventListener("Event_OnReplayManagerClickClose", this.Event_HideManager);
+            LegacyEvents.Add("Event_OnClientStarted", this.Event_HideManager);
+            LegacyEvents.Add("Event_OnClientStopped", this.Event_HideManager);
+            LegacyEvents.Add("Event_OnMainMenuShow", this.Event_OnMainMenuShow);
+            LegacyEvents.Add("Event_OnMainMenuHide", this.Event_OnMainMenuHide);
+            LegacyEvents.Add("Event_OnMainMenuClickPlay", this.Event_HideManager);
+            LegacyEvents.Add("Event_OnPauseMenuClickSelectTeam", this.Event_HideManager);
+            LegacyEvents.Add("Event_OnPauseMenuClickSelectPosition", this.Event_HideManager);
+            LegacyEvents.Add("Event_OnPauseMenuClickServerBrowser", this.Event_HideManager);
+            LegacyEvents.Add("Event_OnPauseMenuClickDisconnect", this.Event_HideManager);
+            LegacyEvents.Add("Event_OnReplayManagerClickClose", this.Event_HideManager);
         }
 
         public void Dispose()
         {
-            EventManager.RemoveEventListener("Event_OnClientStarted", this.Event_HideManager);
-            EventManager.RemoveEventListener("Event_OnClientStopped", this.Event_HideManager);
-            EventManager.RemoveEventListener("Event_OnMainMenuShow", this.Event_OnMainMenuShow);
-            EventManager.RemoveEventListener("Event_OnMainMenuHide", this.Event_OnMainMenuHide);
-            EventManager.RemoveEventListener("Event_OnMainMenuClickPlay", this.Event_HideManager);
-            EventManager.RemoveEventListener("Event_OnPauseMenuClickSelectTeam", this.Event_HideManager);
-            EventManager.RemoveEventListener("Event_OnPauseMenuClickSelectPosition", this.Event_HideManager);
-            EventManager.RemoveEventListener("Event_OnPauseMenuClickServerBrowser", this.Event_HideManager);
-            EventManager.RemoveEventListener("Event_OnPauseMenuClickDisconnect", this.Event_HideManager);
-            EventManager.RemoveEventListener("Event_OnReplayManagerClickClose", this.Event_HideManager);
+            LegacyEvents.Remove("Event_OnClientStarted", this.Event_HideManager);
+            LegacyEvents.Remove("Event_OnClientStopped", this.Event_HideManager);
+            LegacyEvents.Remove("Event_OnMainMenuShow", this.Event_OnMainMenuShow);
+            LegacyEvents.Remove("Event_OnMainMenuHide", this.Event_OnMainMenuHide);
+            LegacyEvents.Remove("Event_OnMainMenuClickPlay", this.Event_HideManager);
+            LegacyEvents.Remove("Event_OnPauseMenuClickSelectTeam", this.Event_HideManager);
+            LegacyEvents.Remove("Event_OnPauseMenuClickSelectPosition", this.Event_HideManager);
+            LegacyEvents.Remove("Event_OnPauseMenuClickServerBrowser", this.Event_HideManager);
+            LegacyEvents.Remove("Event_OnPauseMenuClickDisconnect", this.Event_HideManager);
+            LegacyEvents.Remove("Event_OnReplayManagerClickClose", this.Event_HideManager);
             this.recorder.RecordingStateChanged -= this.RefreshStatusIndicator;
             this.recorder.TickAdvanced -= this.RefreshStatusIndicator;
             this.RestoreCaptureHiddenElements();
+            this.RemoveInjectedMenuButtons();
+            ReplayUiTools.ClearHoverTooltip();
+            ReplayPhotoMode.ForceExit();
+            this.vanillaStickOverride.Restore();
+            this.closestPlayerVisibility.Restore();
+            this.stickVisibility.Restore();
+            this.captureWorldVisibility.Restore();
+
+            if (this.phlLibrary != null)
+            {
+                this.phlLibrary.Dispose();
+            }
+
+            if (this.phlJerseys != null)
+            {
+                this.phlJerseys.Dispose();
+            }
+
+            this.HidePlaybackPhotoMenu();
+            this.UnhookPlaybackPhotoMenuOutsideClose();
 
             if (this.root != null && this.root.parent != null)
             {
@@ -191,8 +276,21 @@ namespace PuckReplayMod
             this.playbackTimelineTooltip = null;
             this.playbackPlayPauseButton = null;
             this.playbackCaptureModeButton = null;
+            this.playbackPhotoModeButton = null;
+            this.playbackPhotoMenu = null;
+            this.playbackPhotoMenuItemPhoto = null;
+            this.playbackPhotoMenuItemClosest = null;
+            this.playbackPhotoMenuItemBodies = null;
+            this.playbackPhotoMenuItemHideSticks = null;
+            this.playbackPhotoMenuItemVanillaSticks = null;
+            this.playbackPhotoMenuItemJersey = null;
+            this.playbackPhotoMenuOpen = false;
             this.playbackPlayPauseIcon = null;
             this.playbackTimeLabel = null;
+            this.playbackTimeElapsedLabel = null;
+            this.playbackTimeTotalLabel = null;
+            this.playbackKeysHelpButton = null;
+            this.HidePlaybackKeysHelpOverlay();
             this.playbackSpeedDropdown = null;
             this.playbackGameDropdown = null;
             this.playbackCameraModeDropdown = null;
@@ -200,9 +298,9 @@ namespace PuckReplayMod
             this.playbackCameraTargets.Clear();
             this.statusLabel = null;
             this.timelineLabel = null;
-            this.playbackUiInputActive = false;
             this.playbackUiMouseRequiredApplied = false;
             this.loadedPlaybackTimelineFilePath = null;
+            this.playbackTimelineIndexConfirmed = false;
             this.playbackTimelineMarkers.Clear();
             this.playbackGameSegments.Clear();
             this.playbackGameSegmentHighlights.Clear();
@@ -231,6 +329,9 @@ namespace PuckReplayMod
             this.PlaybackLabel = null;
             this.updateStatusLabel = null;
             this.updateBadgeButton = null;
+            this.premiumStatusLabel = null;
+            this.premiumBadgeButton = null;
+            this.premiumSignOutButton = null;
             this.storageBadgeButton = null;
             this.sectionButtons.Clear();
             this.isManagerVisible = false;
@@ -242,33 +343,98 @@ namespace PuckReplayMod
             this.mainMenuReplayUpdateBadge = null;
             this.pauseMenuReplayUpdateBadge = null;
             this.captureModeActive = false;
+            this.closestPlayerOnlyActive = false;
+            this.hideSticksActive = false;
+            this.vanillaSticksActive = false;
+            if (this.captureWorldVisibility != null)
+            {
+                this.captureWorldVisibility.Restore();
+            }
+
+            if (this.closestPlayerVisibility != null)
+            {
+                this.closestPlayerVisibility.Restore();
+            }
+
+            if (this.stickVisibility != null)
+            {
+                this.stickVisibility.Restore();
+            }
+
+            if (this.vanillaStickOverride != null)
+            {
+                this.vanillaStickOverride.Restore();
+            }
+        }
+
+        private void RemoveInjectedMenuButtons()
+        {
+            RemoveVisualElement(this.mainMenuReplayButton);
+            RemoveVisualElement(this.pauseMenuReplayButton);
+
+            // Fallback if references were lost but buttons remain in the live UI tree.
+            UIManager uiManager = PuckRefs.Find<UIManager>();
+            VisualElement root = uiManager != null ? uiManager.RootVisualElement : null;
+            if (root != null)
+            {
+                RemoveVisualElement(root.Q<Button>("PuckReplayModMainMenuButton"));
+                RemoveVisualElement(root.Q<Button>("PuckReplayModPauseMenuButton"));
+            }
+
+            this.mainMenuButtonAttached = false;
+            this.pauseMenuButtonAttached = false;
+            this.mainMenuReplayButton = null;
+            this.pauseMenuReplayButton = null;
+            this.mainMenuReplayUpdateBadge = null;
+            this.pauseMenuReplayUpdateBadge = null;
+        }
+
+        private static void RemoveVisualElement(VisualElement element)
+        {
+            if (element != null && element.parent != null)
+            {
+                element.parent.Remove(element);
+            }
         }
 
         public void Tick()
         {
             this.PollManagerCloseHotkey();
-            this.PollPlaybackUiInputHotkey();
-            this.PollCaptureModeHotkey();
-            this.PollDisplayHotkeys();
-            this.PollHeldPlaybackControl();
-            this.RefreshStatusIndicator();
-            this.RefreshPlaybackStatus();
-            this.ResetCaptureModeWhenPlaybackEnds();
-            this.RefreshPlaybackControls();
-            this.ApplyCaptureModeVisibility();
+            this.PollPlaybackKeysHelpEscape();
+            if (!ReplayHotkeySettingsSection.IsListening)
+            {
+                this.PollPlaybackTransportHotkeys();
+                this.PollCaptureModeHotkey();
+                this.PollScreenshotHotkey();
+                this.PollDisplayHotkeys();
+                this.PollHeldPlaybackControl();
+            }
+
+            this.TickPendingScreenshotAfterAuth();
+            this.TickPhotoStatusLabel();
+            if (!(this.screenshotCaptureInProgress && this.screenshotHidePlaybackUi))
+            {
+                this.RefreshStatusIndicator();
+                this.RefreshPlaybackStatus();
+                this.ResetCaptureModeWhenPlaybackEnds();
+                this.RefreshPlaybackControls();
+                this.ApplyCaptureModeVisibility();
+            }
+
+            this.TickCaptureWorldVisibility();
+            this.TickClosestPlayerVisibility();
+            this.TickHideSticksVisibility();
+            this.TickPhotoModeFieldOfView();
+            this.TickVanillaStickOverride();
             this.TickReplayLibraryIndex();
+            this.TickPhlLibrary();
             this.PollUpdateCheck();
             this.PollOptimizationTask();
         }
 
-        internal bool IsPlaybackUiInputActive
-        {
-            get { return this.playbackUiInputActive && this.playback != null && this.playback.IsPlaybackActive; }
-        }
-
         public void TryAttachToExistingUi()
         {
-            UIManager uiManager = MonoBehaviourSingleton<UIManager>.Instance;
+            UIManager uiManager = PuckRefs.Find<UIManager>();
             if (uiManager == null || uiManager.RootVisualElement == null)
             {
                 return;
@@ -299,8 +465,23 @@ namespace PuckReplayMod
                 this.playbackTimelineTooltip = null;
                 this.playbackPlayPauseButton = null;
                 this.playbackCaptureModeButton = null;
+                this.HidePlaybackPhotoMenu();
+                this.UnhookPlaybackPhotoMenuOutsideClose();
+                this.playbackPhotoModeButton = null;
+                this.playbackPhotoMenu = null;
+                this.playbackPhotoMenuItemPhoto = null;
+                this.playbackPhotoMenuItemClosest = null;
+                this.playbackPhotoMenuItemBodies = null;
+                this.playbackPhotoMenuItemHideSticks = null;
+                this.playbackPhotoMenuItemVanillaSticks = null;
+                this.playbackPhotoMenuItemJersey = null;
+                this.playbackPhotoMenuOpen = false;
                 this.playbackPlayPauseIcon = null;
                 this.playbackTimeLabel = null;
+                this.playbackTimeElapsedLabel = null;
+                this.playbackTimeTotalLabel = null;
+                this.playbackKeysHelpButton = null;
+                this.HidePlaybackKeysHelpOverlay();
                 this.playbackSpeedDropdown = null;
                 this.playbackGameDropdown = null;
                 this.playbackCameraModeDropdown = null;
@@ -308,9 +489,9 @@ namespace PuckReplayMod
                 this.playbackCameraTargets.Clear();
                 this.statusLabel = null;
                 this.timelineLabel = null;
-                this.playbackUiInputActive = false;
                 this.playbackUiMouseRequiredApplied = false;
                 this.loadedPlaybackTimelineFilePath = null;
+                this.playbackTimelineIndexConfirmed = false;
                 this.playbackTimelineMarkers.Clear();
                 this.playbackGameSegments.Clear();
                 this.playbackGameSegmentHighlights.Clear();
@@ -322,6 +503,9 @@ namespace PuckReplayMod
                 this.PlaybackLabel = null;
                 this.updateStatusLabel = null;
                 this.updateBadgeButton = null;
+                this.premiumStatusLabel = null;
+                this.premiumBadgeButton = null;
+                this.premiumSignOutButton = null;
                 this.storageBadgeButton = null;
                 this.RestoreCaptureHiddenElements();
                 this.sectionButtons.Clear();
@@ -437,6 +621,26 @@ namespace PuckReplayMod
             this.RefreshReplayList();
         }
 
+        internal void EnsureReplayLibraryFilterMode(string value)
+        {
+            this.replayLibraryFilterMode = string.IsNullOrEmpty(value) ? "All" : value;
+        }
+
+        internal void SetReplayLibraryOnlyMyGames(bool value)
+        {
+            this.replayLibraryOnlyMyGames = value;
+            if (value && this.phlLibrary != null && this.phlLibrary.AuthState != PhlAuthState.SignedIn)
+            {
+                this.SignInPhlLibrary();
+            }
+            else if (value && this.phlLibrary != null && this.phlLibrary.AuthState == PhlAuthState.SignedIn)
+            {
+                this.phlLibrary.RefreshCatalog(this.IsLocalLibrarySource ? null : this.replayLibrarySource);
+            }
+
+            this.RefreshReplayList();
+        }
+
         internal void SetReplayLibrarySortCategory(string value)
         {
             this.replayLibrarySortCategory = string.IsNullOrEmpty(value) ? "Recorded date" : value;
@@ -449,6 +653,430 @@ namespace PuckReplayMod
             this.RefreshReplayList();
         }
 
+        internal void SetReplayLibrarySource(string value)
+        {
+            string next = string.IsNullOrEmpty(value) ? "Local" : value;
+            if (string.Equals(this.replayLibrarySource, next, StringComparison.Ordinal))
+            {
+                this.RefreshReplayList();
+                this.UpdateLibrarySourceButtons();
+                return;
+            }
+
+            this.replayLibrarySource = next;
+            if (!this.IsLocalLibrarySource && this.phlLibrary != null)
+            {
+                this.phlLibrary.EnsureDivisionLoaded(next);
+            }
+
+            this.RefreshReplayList();
+            this.UpdateLibrarySourceButtons();
+            this.RefreshPhlLibraryPanel();
+        }
+
+        internal void SetReplayLibrarySeason(string value)
+        {
+            string next = ReplayModSettings.NormalizePhlLibrarySeason(value);
+            if (string.Equals(this.replayLibrarySeason, next, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            this.replayLibrarySeason = next;
+            if (this.settings != null)
+            {
+                this.settings.PhlLibrarySeason = next;
+                this.settings.Save();
+            }
+
+            if (this.phlLibrary != null)
+            {
+                this.phlLibrary.SetLibrarySeason(ReplayModSettings.PhlLibrarySeasonNumber(next));
+            }
+
+            this.EnsureReplayLibraryFilterMode("All");
+            this.RefreshPhlLibraryPanel();
+            this.RefreshReplayList();
+        }
+
+        internal bool IsLocalLibrarySource
+        {
+            get { return string.IsNullOrEmpty(this.replayLibrarySource) || string.Equals(this.replayLibrarySource, "Local", StringComparison.OrdinalIgnoreCase); }
+        }
+
+        internal void BindLibrarySourceButtons(IEnumerable<Button> buttons)
+        {
+            this.librarySourceButtons.Clear();
+            if (buttons != null)
+            {
+                this.librarySourceButtons.AddRange(buttons);
+            }
+
+            this.UpdateLibrarySourceButtons();
+        }
+
+        internal void UpdateLibrarySourceButtons()
+        {
+            for (int i = 0; i < this.librarySourceButtons.Count; i++)
+            {
+                Button button = this.librarySourceButtons[i];
+                if (button == null)
+                {
+                    continue;
+                }
+
+                string source = !string.IsNullOrEmpty(button.viewDataKey)
+                    ? button.viewDataKey
+                    : (button.userData as string ?? "Local");
+                bool selected = string.Equals(source, this.replayLibrarySource, StringComparison.OrdinalIgnoreCase);
+                button.userData = source;
+                button.style.backgroundColor = selected
+                    ? new StyleColor(new Color(0.7f, 0.7f, 0.7f, 1f))
+                    : new StyleColor(ReplayUiTools.ControlColor);
+                button.style.height = 34f;
+                button.style.minHeight = 34f;
+                button.style.maxHeight = 34f;
+                button.style.marginRight = 6f;
+                button.style.paddingLeft = 12f;
+                button.style.paddingRight = 12f;
+                button.style.width = StyleKeyword.Auto;
+                button.style.minWidth = StyleKeyword.Auto;
+                button.style.flexGrow = 0f;
+                button.style.flexShrink = 0f;
+                button.style.flexDirection = FlexDirection.Row;
+                button.style.alignItems = Align.Center;
+                button.style.justifyContent = Justify.Center;
+                Label label = button.Q<Label>("PuckReplayModLibrarySourceLabel");
+                if (label != null)
+                {
+                    label.style.color = selected ? Color.black : Color.white;
+                }
+            }
+        }
+
+        internal void SignInPhlLibrary()
+        {
+            if (this.phlLibrary == null)
+            {
+                return;
+            }
+
+            this.phlLibrary.SignIn();
+            this.lastPhlAuthState = this.phlLibrary.AuthState;
+            this.lastPhlIsPremium = this.phlLibrary.IsPremium;
+            this.RefreshPremiumBadge();
+            this.RefreshPhlLibraryPanel();
+            this.RefreshReplayList();
+        }
+
+        internal void SignOutPhlLibrary()
+        {
+            if (this.phlLibrary == null)
+            {
+                return;
+            }
+
+            this.pendingPhlPlayEntry = null;
+            this.pendingPhlSaveEntry = null;
+            this.phlLibrary.SignOut();
+            this.RefreshPhlLibraryPanel();
+            this.RefreshReplayList();
+        }
+
+        internal void CancelPhlDownload()
+        {
+            if (this.phlLibrary == null || !this.phlLibrary.DownloadInProgress)
+            {
+                return;
+            }
+
+            this.pendingPhlPlayEntry = null;
+            this.pendingPhlSaveEntry = null;
+            this.phlLibrary.CancelDownload("Download canceled.");
+            this.RefreshPhlLibraryPanel();
+            this.RefreshReplayList();
+        }
+
+        internal void RequestPhlPlay(PhlLibraryEntry entry)
+        {
+            if (entry == null || this.phlLibrary == null)
+            {
+                return;
+            }
+
+            if (!entry.Available)
+            {
+                return;
+            }
+
+            if (this.phlLibrary.DownloadInProgress || this.phlLibrary.AuthState == PhlAuthState.Authenticating)
+            {
+                return;
+            }
+
+            this.pendingPhlSaveEntry = null;
+            string localPath;
+            if (ReplayLibrarySection.TryResolveLocalPhlReplayPath(this, entry, out localPath))
+            {
+                this.pendingPhlPlayEntry = null;
+                this.PlaySavedPhlReplay(entry, localPath);
+                return;
+            }
+
+            if (!this.EnsurePhlSteamSession(entry, true))
+            {
+                return;
+            }
+
+            this.pendingPhlPlayEntry = null;
+            this.BeginPhlDownloadAndPlay(entry);
+        }
+
+        internal void RequestPhlSave(PhlLibraryEntry entry)
+        {
+            if (entry == null || this.phlLibrary == null)
+            {
+                return;
+            }
+
+            if (!entry.Available)
+            {
+                return;
+            }
+
+            if (this.phlLibrary.DownloadInProgress || this.phlLibrary.AuthState == PhlAuthState.Authenticating)
+            {
+                return;
+            }
+
+            this.pendingPhlPlayEntry = null;
+            if (!this.EnsurePhlSteamSession(entry, false))
+            {
+                return;
+            }
+
+            this.pendingPhlSaveEntry = null;
+            this.BeginPhlDownloadAndSave(entry);
+        }
+
+        /// <summary>
+        /// Returns false when play/save should wait for Steam sign-in or (league only) Premium.
+        /// PUGs need a free Steam sign-in; D1/D2/D3 also require PHL Premium.
+        /// </summary>
+        private bool EnsurePhlSteamSession(PhlLibraryEntry entry, bool forPlay)
+        {
+            string token;
+            bool hasToken = this.phlLibrary.TryGetBearerToken(out token);
+            if (!hasToken)
+            {
+                if (forPlay)
+                {
+                    this.pendingPhlPlayEntry = entry;
+                }
+                else
+                {
+                    this.pendingPhlSaveEntry = entry;
+                }
+
+                this.SignInPhlLibrary();
+                return false;
+            }
+
+            if (entry != null && entry.RequiresPremium && !this.phlLibrary.IsPremium)
+            {
+                if (forPlay)
+                {
+                    this.pendingPhlPlayEntry = null;
+                }
+                else
+                {
+                    this.pendingPhlSaveEntry = null;
+                }
+
+                Application.OpenURL(ReplayModConstants.PhlPremiumUrl);
+                this.RefreshPhlLibraryPanel();
+                return false;
+            }
+
+            return true;
+        }
+
+        private void PlaySavedPhlReplay(PhlLibraryEntry entry, string localPath)
+        {
+            if (entry == null || string.IsNullOrEmpty(localPath) || !File.Exists(localPath))
+            {
+                return;
+            }
+
+            this.activePhotoTeamContext = PhlPhotoTeamContext.FromLibraryEntry(entry);
+            string bearerToken = null;
+            if (this.phlLibrary != null)
+            {
+                this.phlLibrary.TryGetBearerToken(out bearerToken);
+            }
+
+            this.phlJerseys.PrepareAndEquip(entry, bearerToken, delegate
+            {
+                this.PlayReplay(localPath, false);
+                if (this.playback == null || !this.playback.IsPlaybackActive)
+                {
+                    this.phlJerseys.Restore();
+                }
+            });
+        }
+
+        private void BeginPhlDownloadAndPlay(PhlLibraryEntry entry)
+        {
+            if (entry == null || this.phlLibrary == null)
+            {
+                return;
+            }
+
+            bool autoDelete = this.settings != null && this.settings.PhlAutoDeleteAfterPlayback;
+            this.phlLibrary.DownloadAndPlay(entry, autoDelete, delegate(string path, bool ephemeral)
+            {
+                this.RefreshLibraryText();
+                if (!ephemeral)
+                {
+                    this.SetReplayLibrarySource("Local");
+                    this.RefreshReplayList();
+                }
+                else
+                {
+                    this.RefreshReplayList();
+                }
+
+                string bearerToken = null;
+                if (this.phlLibrary != null)
+                {
+                    this.phlLibrary.TryGetBearerToken(out bearerToken);
+                }
+
+                this.activePhotoTeamContext = PhlPhotoTeamContext.FromLibraryEntry(entry);
+                this.phlJerseys.PrepareAndEquip(entry, bearerToken, delegate
+                {
+                    this.PlayReplay(path, ephemeral);
+                    if (this.playback == null || !this.playback.IsPlaybackActive)
+                    {
+                        this.phlJerseys.Restore();
+                        this.activePhotoTeamContext = null;
+                    }
+
+                    this.RefreshPlaybackPhotoMenu();
+                });
+            });
+            ReplayLibrarySection.RefreshPhlFeedbackOnly(this);
+            this.RefreshReplayList();
+        }
+
+        private void BeginPhlDownloadAndSave(PhlLibraryEntry entry)
+        {
+            if (entry == null || this.phlLibrary == null)
+            {
+                return;
+            }
+
+            this.phlLibrary.DownloadAndPlay(entry, false, delegate(string path, bool ephemeral)
+            {
+                this.RefreshLibraryText();
+                this.RefreshReplayList();
+            });
+            ReplayLibrarySection.RefreshPhlFeedbackOnly(this);
+            this.RefreshReplayList();
+        }
+
+        private void TryConsumePendingPhlPlayAfterAuth()
+        {
+            if (this.phlLibrary == null || this.phlLibrary.AuthState == PhlAuthState.Authenticating)
+            {
+                return;
+            }
+
+            if (this.pendingPhlSaveEntry != null)
+            {
+                PhlLibraryEntry saveEntry = this.pendingPhlSaveEntry;
+                if (this.phlLibrary.AuthState == PhlAuthState.Authenticating)
+                {
+                    return;
+                }
+
+                if (this.phlLibrary.AuthState != PhlAuthState.SignedIn)
+                {
+                    this.pendingPhlSaveEntry = null;
+                    return;
+                }
+
+                string saveToken;
+                if (!this.phlLibrary.TryGetBearerToken(out saveToken))
+                {
+                    return;
+                }
+
+                this.pendingPhlSaveEntry = null;
+                if (saveEntry.RequiresPremium && !this.phlLibrary.IsPremium)
+                {
+                    Application.OpenURL(ReplayModConstants.PhlPremiumUrl);
+                    this.RefreshPhlLibraryPanel();
+                    return;
+                }
+
+                this.BeginPhlDownloadAndSave(saveEntry);
+                return;
+            }
+
+            if (this.pendingPhlPlayEntry == null)
+            {
+                return;
+            }
+
+            PhlLibraryEntry entry = this.pendingPhlPlayEntry;
+            if (this.phlLibrary.AuthState == PhlAuthState.Authenticating)
+            {
+                return;
+            }
+
+            if (this.phlLibrary.AuthState != PhlAuthState.SignedIn)
+            {
+                this.pendingPhlPlayEntry = null;
+                return;
+            }
+
+            string playToken;
+            if (!this.phlLibrary.TryGetBearerToken(out playToken))
+            {
+                return;
+            }
+
+            this.pendingPhlPlayEntry = null;
+            string localPath;
+            if (ReplayLibrarySection.TryResolveLocalPhlReplayPath(this, entry, out localPath))
+            {
+                this.PlaySavedPhlReplay(entry, localPath);
+                return;
+            }
+
+            if (entry.RequiresPremium && !this.phlLibrary.IsPremium)
+            {
+                Application.OpenURL(ReplayModConstants.PhlPremiumUrl);
+                this.RefreshPhlLibraryPanel();
+                return;
+            }
+
+            this.BeginPhlDownloadAndPlay(entry);
+        }
+
+        internal void RefreshPhlCatalog()
+        {
+            if (this.phlLibrary == null)
+            {
+                return;
+            }
+
+            this.phlLibrary.RefreshCatalog(this.IsLocalLibrarySource ? null : this.replayLibrarySource);
+            this.RefreshPhlLibraryPanel();
+            this.RefreshReplayList();
+        }
+
         internal void RefreshStorageUsage()
         {
             ReplayStorageSection.RefreshStorageUsage(this);
@@ -456,6 +1084,13 @@ namespace PuckReplayMod
         }
 
         internal void PlayReplay(string filePath)
+        {
+            // Local library / non-PHL plays should not keep a prior cloud gameId on photos.
+            this.activePhotoTeamContext = null;
+            this.PlayReplay(filePath, false);
+        }
+
+        internal void PlayReplay(string filePath, bool deleteAfterPlayback)
         {
             if (this.recorder.IsRecording)
             {
@@ -465,8 +1100,9 @@ namespace PuckReplayMod
 
             try
             {
-                this.playback.Play(filePath);
+                this.playback.Play(filePath, deleteAfterPlayback);
                 this.RefreshPlaybackStatus();
+                this.RefreshPlaybackControls();
                 this.HideManager();
             }
             catch (Exception exception)
@@ -1352,28 +1988,48 @@ namespace PuckReplayMod
                 return;
             }
 
-            bool shouldShow = this.playback != null && this.playback.IsPlaybackActive && !this.isManagerVisible && !this.IsCaptureModeHidingPlaybackControls();
+            bool shouldShow = this.playback != null && this.playback.IsPlaybackActive && !this.isManagerVisible && !this.IsCaptureModeHidingPlaybackControls() && !this.screenshotHidePlaybackUi;
             this.playbackControlsPanel.style.display = shouldShow ? DisplayStyle.Flex : DisplayStyle.None;
+            if (this.playbackPhotoStatusLabel != null)
+            {
+                bool showPhotoStatus = this.playback != null &&
+                    this.playback.IsPlaybackActive &&
+                    !this.isManagerVisible &&
+                    !string.IsNullOrEmpty(this.photoStatusMessage);
+                this.playbackPhotoStatusLabel.style.display = showPhotoStatus ? DisplayStyle.Flex : DisplayStyle.None;
+                if (showPhotoStatus)
+                {
+                    this.playbackPhotoStatusLabel.text = this.photoStatusMessage;
+                }
+            }
             if (!shouldShow)
             {
+                this.HidePlaybackKeysHelpOverlay();
+                this.HidePlaybackPhotoMenu();
                 if (this.playback == null || !this.playback.IsPlaybackActive)
                 {
-                    this.playbackUiInputActive = false;
                     this.ClearPlaybackTimelineMarkers();
+                    this.SetPlaybackUiMouseRequired(false);
+                }
+                else if (!this.isManagerVisible)
+                {
+                    this.SetPlaybackUiMouseRequired(true);
+                }
+                else
+                {
+                    this.SetPlaybackUiMouseRequired(false);
                 }
 
-                this.SetPlaybackUiMouseRequired(false);
                 return;
             }
 
-            bool controlsInteractive = this.playbackUiInputActive;
             this.playbackControlsPanel.pickingMode = PickingMode.Position;
             if (this.playbackProgressBar != null)
             {
                 this.playbackProgressBar.pickingMode = PickingMode.Ignore;
             }
 
-            this.SetPlaybackUiMouseRequired(controlsInteractive);
+            this.SetPlaybackUiMouseRequired(true);
 
             int currentTick = Math.Max(0, this.playback.CurrentTick);
             int totalTicks = Math.Max(currentTick, this.playback.TotalTicks);
@@ -1381,6 +2037,16 @@ namespace PuckReplayMod
             if (this.playbackPlayPauseIcon != null)
             {
                 this.playbackPlayPauseIcon.SetMode(this.playback.IsPaused ? PlaybackPlayPauseIconMode.Play : PlaybackPlayPauseIconMode.Pause);
+            }
+
+            if (this.playbackTimeElapsedLabel != null)
+            {
+                this.playbackTimeElapsedLabel.text = this.FormatPlaybackTime(currentTick);
+            }
+
+            if (this.playbackTimeTotalLabel != null)
+            {
+                this.playbackTimeTotalLabel.text = this.FormatPlaybackTime(totalTicks);
             }
 
             if (this.playbackTimeLabel != null)
@@ -1393,6 +2059,8 @@ namespace PuckReplayMod
                 this.playbackCaptureModeButton.text = this.GetPlaybackCaptureModeButtonText();
             }
 
+            this.RefreshPlaybackPhotoMenu();
+
             if (this.playbackProgressBar != null)
             {
                 float percent = totalTicks > 0 ? Mathf.Clamp01(currentTick / (float)totalTicks) * 100f : 0f;
@@ -1402,11 +2070,6 @@ namespace PuckReplayMod
             this.RefreshPlaybackGameSegmentHighlight(totalTicks);
 
             bool shouldSyncDropdowns = !this.IsPlaybackDropdownInteractionActive();
-            if (this.playbackGameDropdown != null && shouldSyncDropdowns && this.playbackGameDropdown.value != this.selectedPlaybackGameChoice)
-            {
-                this.playbackGameDropdown.SetValueWithoutNotify(this.selectedPlaybackGameChoice);
-            }
-
             if (this.playbackSpeedDropdown != null && shouldSyncDropdowns)
             {
                 string speedText = FormatSpeed(this.playback.PlaybackSpeed);
@@ -1492,7 +2155,7 @@ namespace PuckReplayMod
 
             float pointerX = Mathf.Clamp(normalized * width, 0f, width);
             PlaybackTimelineMarkerData nearest = null;
-            float nearestDistance = 10f;
+            float nearestDistance = 11f;
             for (int i = 0; i < this.playbackTimelineMarkers.Count; i++)
             {
                 PlaybackTimelineMarkerData marker = this.playbackTimelineMarkers[i];
@@ -1534,6 +2197,17 @@ namespace PuckReplayMod
             float trackLeft = this.playbackTimelineTrack.worldBound.xMin - this.playbackControlsPanel.worldBound.xMin;
             float left = Mathf.Clamp(trackLeft + pointerX - tooltipWidth * 0.5f, 4f, Mathf.Max(4f, this.playbackControlsPanel.contentRect.width - tooltipWidth - 4f));
             this.playbackTimelineTooltip.style.left = left;
+        }
+
+        private void ShowPlaybackTimelineMarkerTooltip(string text, VisualElement markerHit)
+        {
+            if (markerHit == null || this.playbackTimelineTrack == null)
+            {
+                return;
+            }
+
+            float centerX = markerHit.worldBound.center.x - this.playbackTimelineTrack.worldBound.xMin;
+            this.ShowPlaybackTimelineTooltip(text, centerX);
         }
 
         private void OnPlaybackTimelinePointerLeave(PointerLeaveEvent evt)
@@ -1598,7 +2272,9 @@ namespace PuckReplayMod
                 return;
             }
 
-            if (string.Equals(this.loadedPlaybackTimelineFilePath, filePath, StringComparison.Ordinal))
+            // Keep an already-built index for this file (including confirmed-empty).
+            if (this.playbackTimelineIndexConfirmed &&
+                string.Equals(this.loadedPlaybackTimelineFilePath, filePath, StringComparison.Ordinal))
             {
                 return;
             }
@@ -1609,88 +2285,122 @@ namespace PuckReplayMod
 
             try
             {
-                ReplayFileSummary summary = this.reader.ReadSummary(filePath, this.storage.SummariesDirectory);
+                string summaryDirectory = this.storage != null
+                    ? this.storage.GetSummaryDirectoryFor(filePath)
+                    : null;
+                ReplayFileSummary summary = !string.IsNullOrEmpty(summaryDirectory)
+                    ? this.reader.TryReadCachedSummary(filePath, summaryDirectory)
+                    : null;
+                List<ReplayTimelineEntrySummary> timelineEvents = null;
+                List<ReplayGameSegmentSummary> gameSegments = null;
+
+                bool cacheHasTimeline = summary != null &&
+                    summary.SummaryCacheVersion >= ReplayModConstants.ReplaySummaryCacheVersion &&
+                    summary.TimelineEvents != null &&
+                    summary.TimelineEvents.Count > 0;
+                if (cacheHasTimeline)
+                {
+                    timelineEvents = summary.TimelineEvents;
+                    gameSegments = summary.GameSegments;
+                }
+                else if (!string.IsNullOrEmpty(summaryDirectory))
+                {
+                    // Full-file index only. Never use the lazy playback session — it only
+                    // contains the currently loaded window and will miss later goals/periods.
+                    summary = this.reader.ReadSummary(filePath, summaryDirectory);
+                    if (summary != null)
+                    {
+                        timelineEvents = summary.TimelineEvents;
+                        gameSegments = summary.GameSegments;
+                    }
+                }
+
+                this.playbackTimelineIndexConfirmed = true;
                 if (summary == null)
                 {
                     return;
                 }
 
+                // RefreshPlaybackGameDropdown needs GameSegments on the summary object.
+                if (gameSegments != null)
+                {
+                    summary.GameSegments = gameSegments;
+                }
+
                 this.RefreshPlaybackGameDropdown(summary);
                 this.RebuildPlaybackGameSegmentHighlights(totalTicks);
-                if (summary.TimelineEvents == null || summary.TimelineEvents.Count == 0)
+                if (timelineEvents == null || timelineEvents.Count == 0)
                 {
                     return;
                 }
 
-                for (int i = 0; i < summary.TimelineEvents.Count; i++)
+                for (int i = 0; i < timelineEvents.Count; i++)
                 {
-                    ReplayTimelineEntrySummary entry = summary.TimelineEvents[i];
+                    ReplayTimelineEntrySummary entry = timelineEvents[i];
                     if (entry == null)
                     {
                         continue;
                     }
 
-                    VisualElement marker = this.CreatePlaybackTimelineMarker(entry, totalTicks);
+                    VisualElement markerHit = this.CreatePlaybackTimelineMarker(entry, totalTicks, out VisualElement markerLine);
                     Color markerColor = GetPlaybackTimelineMarkerColor(entry);
-                    this.playbackTimelineTrack.Add(marker);
+                    this.playbackTimelineTrack.Add(markerHit);
+                    markerHit.BringToFront();
                     this.playbackTimelineMarkers.Add(new PlaybackTimelineMarkerData(
                         Math.Max(0, entry.Tick),
                         Mathf.Clamp01(entry.Tick / (float)totalTicks),
                         this.GetPlaybackTimelineMarkerTooltip(entry),
-                        marker,
+                        markerLine,
                         markerColor));
+                }
+
+                if (this.playbackProgressBar != null)
+                {
+                    this.playbackProgressBar.SendToBack();
                 }
 
                 this.RefreshPlaybackTimelineMarkerEmphasis();
             }
             catch (Exception exception)
             {
+                // Confirm anyway so we do not re-parse the file every Tick on failure.
+                this.playbackTimelineIndexConfirmed = true;
                 ReplayModLog.Warning("Failed to load playback timeline markers: " + exception.Message);
             }
         }
 
         private void RefreshPlaybackGameDropdown(ReplayFileSummary summary)
         {
-            if (this.playbackGameDropdown == null)
+            this.playbackGameSegments.Clear();
+
+            if (summary == null || summary.GameSegments == null)
             {
+                this.selectedPlaybackGameChoice = "Full replay";
                 return;
             }
 
-            this.playbackGameSegments.Clear();
-            List<string> choices = new List<string>
+            for (int i = 0; i < summary.GameSegments.Count; i++)
             {
-                "Full replay"
-            };
-
-            if (summary != null && summary.GameSegments != null)
-            {
-                for (int i = 0; i < summary.GameSegments.Count; i++)
+                ReplayGameSegmentSummary segment = summary.GameSegments[i];
+                if (segment == null || segment.EndTick <= segment.StartTick)
                 {
-                    ReplayGameSegmentSummary segment = summary.GameSegments[i];
-                    if (segment == null || segment.EndTick <= segment.StartTick)
-                    {
-                        continue;
-                    }
-
-                    string label = string.IsNullOrEmpty(segment.Label) ? "Game " + segment.Index : segment.Label;
-                    if (this.playbackGameSegments.ContainsKey(label))
-                    {
-                        label = label + " #" + segment.Index;
-                    }
-
-                    this.playbackGameSegments[label] = segment;
-                    choices.Add(label);
+                    continue;
                 }
+
+                string label = string.IsNullOrEmpty(segment.Label) ? "Game " + segment.Index : segment.Label;
+                if (this.playbackGameSegments.ContainsKey(label))
+                {
+                    label = label + " #" + segment.Index;
+                }
+
+                this.playbackGameSegments[label] = segment;
             }
 
-            this.playbackGameDropdown.choices = choices;
-            if (!choices.Contains(this.selectedPlaybackGameChoice))
+            if (this.selectedPlaybackGameChoice != "Full replay" &&
+                !this.playbackGameSegments.ContainsKey(this.selectedPlaybackGameChoice))
             {
                 this.selectedPlaybackGameChoice = "Full replay";
             }
-
-            this.playbackGameDropdown.SetValueWithoutNotify(this.selectedPlaybackGameChoice);
-            this.playbackGameDropdown.SetEnabled(choices.Count > 1);
         }
 
         private void RefreshPlaybackGameSegmentHighlight(int totalTicks)
@@ -1771,44 +2481,66 @@ namespace PuckReplayMod
             this.playbackGameSegmentHighlights.Clear();
         }
 
-        private VisualElement CreatePlaybackTimelineMarker(ReplayTimelineEntrySummary entry, int totalTicks)
+        private VisualElement CreatePlaybackTimelineMarker(ReplayTimelineEntrySummary entry, int totalTicks, out VisualElement markerLine)
         {
             float percent = totalTicks > 0 ? Mathf.Clamp01(entry.Tick / (float)totalTicks) * 100f : 0f;
-            VisualElement marker = new VisualElement
+            Color markerColor = GetPlaybackTimelineMarkerColor(entry);
+            string tooltipText = this.GetPlaybackTimelineMarkerTooltip(entry);
+
+            VisualElement hit = new VisualElement
             {
                 name = "PuckReplayModPlaybackTimelineMarker"
             };
-            marker.style.position = Position.Absolute;
-            marker.style.left = new StyleLength(new Length(percent, LengthUnit.Percent));
-            marker.style.top = 3f;
-            marker.style.bottom = 3f;
-            marker.style.width = 5f;
-            marker.style.marginLeft = -2.5f;
-            marker.style.backgroundColor = GetPlaybackTimelineMarkerColor(entry);
-            marker.style.borderTopLeftRadius = 2f;
-            marker.style.borderTopRightRadius = 2f;
-            marker.style.borderBottomLeftRadius = 2f;
-            marker.style.borderBottomRightRadius = 2f;
-            marker.tooltip = this.GetPlaybackTimelineMarkerTooltip(entry);
-            marker.pickingMode = PickingMode.Ignore;
-            return marker;
+            hit.style.position = Position.Absolute;
+            hit.style.left = new StyleLength(new Length(percent, LengthUnit.Percent));
+            hit.style.top = 0f;
+            hit.style.bottom = 0f;
+            hit.style.width = 10f;
+            hit.style.marginLeft = -5f;
+            hit.style.backgroundColor = Color.clear;
+            hit.pickingMode = PickingMode.Position;
+
+            markerLine = new VisualElement
+            {
+                name = "PuckReplayModPlaybackTimelineMarkerLine"
+            };
+            markerLine.style.position = Position.Absolute;
+            markerLine.style.left = new StyleLength(new Length(50f, LengthUnit.Percent));
+            markerLine.style.marginLeft = -3f;
+            markerLine.style.top = 1f;
+            markerLine.style.bottom = 1f;
+            markerLine.style.width = 6f;
+            markerLine.style.backgroundColor = markerColor;
+            markerLine.style.borderTopLeftRadius = 2f;
+            markerLine.style.borderTopRightRadius = 2f;
+            markerLine.style.borderBottomLeftRadius = 2f;
+            markerLine.style.borderBottomRightRadius = 2f;
+            markerLine.pickingMode = PickingMode.Ignore;
+            hit.Add(markerLine);
+
+            hit.RegisterCallback<PointerEnterEvent>(delegate(PointerEnterEvent evt)
+            {
+                this.ShowPlaybackTimelineMarkerTooltip(tooltipText, hit);
+                evt.StopPropagation();
+            });
+            hit.RegisterCallback<PointerLeaveEvent>(delegate(PointerLeaveEvent evt)
+            {
+                this.HidePlaybackTimelineTooltip();
+            });
+
+            return hit;
         }
 
         private void ClearPlaybackTimelineMarkers()
         {
             this.loadedPlaybackTimelineFilePath = null;
+            this.playbackTimelineIndexConfirmed = false;
             this.playbackTimelineMarkers.Clear();
             this.playbackGameSegments.Clear();
             this.playbackGameSegmentHighlights.Clear();
             this.selectedPlaybackGameChoice = "Full replay";
             this.HidePlaybackTimelineTooltip();
             this.ClearPlaybackGameSegmentHighlights();
-            if (this.playbackGameDropdown != null)
-            {
-                this.playbackGameDropdown.choices = new List<string> { "Full replay" };
-                this.playbackGameDropdown.SetValueWithoutNotify("Full replay");
-                this.playbackGameDropdown.SetEnabled(false);
-            }
 
             if (this.playbackTimelineTrack == null)
             {
@@ -1948,19 +2680,7 @@ namespace PuckReplayMod
                 return false;
             }
 
-            if (this.IsCaptureModeHidingPlaybackControls())
-            {
-                return false;
-            }
-
-            if (this.playbackUiInputActive)
-            {
-                return true;
-            }
-
-            return this.settings != null &&
-                this.settings.PlaybackUiInputMode == ReplayPlaybackUiInputMode.Hold &&
-                this.IsKeyHeld(this.settings.PlaybackUiInputHotkey);
+            return !this.IsCaptureModeHidingPlaybackControls();
         }
 
         private void OnPlaybackSpeedChanged(string value)
@@ -2018,10 +2738,6 @@ namespace PuckReplayMod
             }
 
             this.selectedPlaybackGameChoice = selected;
-            if (this.playbackGameDropdown != null && this.playbackGameDropdown.value != selected)
-            {
-                this.playbackGameDropdown.SetValueWithoutNotify(selected);
-            }
         }
 
         private void OnPlaybackCameraModeChanged(string value)
@@ -2419,31 +3135,71 @@ namespace PuckReplayMod
             this.playbackControlsAnchor.style.justifyContent = Justify.Center;
             this.playbackControlsAnchor.pickingMode = PickingMode.Ignore;
 
+            this.playbackPhotoStatusLabel = new Label
+            {
+                name = "PuckReplayModPhotoStatus"
+            };
+            this.playbackPhotoStatusLabel.style.position = Position.Absolute;
+            this.playbackPhotoStatusLabel.style.bottom = 96f;
+            this.playbackPhotoStatusLabel.style.alignSelf = Align.Center;
+            this.playbackPhotoStatusLabel.style.left = 0f;
+            this.playbackPhotoStatusLabel.style.right = 0f;
+            this.playbackPhotoStatusLabel.style.unityTextAlign = TextAnchor.MiddleCenter;
+            this.playbackPhotoStatusLabel.style.backgroundColor = new Color(0.02f, 0.025f, 0.03f, 0.94f);
+            this.playbackPhotoStatusLabel.style.color = Color.white;
+            this.playbackPhotoStatusLabel.style.fontSize = 12f;
+            this.playbackPhotoStatusLabel.style.paddingLeft = 10f;
+            this.playbackPhotoStatusLabel.style.paddingRight = 10f;
+            this.playbackPhotoStatusLabel.style.paddingTop = 5f;
+            this.playbackPhotoStatusLabel.style.paddingBottom = 5f;
+            this.playbackPhotoStatusLabel.style.borderTopLeftRadius = 3f;
+            this.playbackPhotoStatusLabel.style.borderTopRightRadius = 3f;
+            this.playbackPhotoStatusLabel.style.borderBottomLeftRadius = 3f;
+            this.playbackPhotoStatusLabel.style.borderBottomRightRadius = 3f;
+            this.playbackPhotoStatusLabel.style.display = DisplayStyle.None;
+            this.playbackPhotoStatusLabel.pickingMode = PickingMode.Ignore;
+            this.root.Add(this.playbackPhotoStatusLabel);
+
             this.playbackControlsPanel = new VisualElement
             {
                 name = "PuckReplayModPlaybackControls"
             };
             this.playbackControlsPanel.style.position = Position.Relative;
-            this.playbackControlsPanel.style.width = new StyleLength(new Length(76f, LengthUnit.Percent));
-            this.playbackControlsPanel.style.maxWidth = 1180f;
-            this.playbackControlsPanel.style.minWidth = 820f;
+            this.playbackControlsPanel.style.width = StyleKeyword.Auto;
+            this.playbackControlsPanel.style.maxWidth = new StyleLength(new Length(94f, LengthUnit.Percent));
+            this.playbackControlsPanel.style.minWidth = StyleKeyword.Auto;
             this.playbackControlsPanel.style.height = 86f;
             this.playbackControlsPanel.style.minHeight = 86f;
             this.playbackControlsPanel.style.flexDirection = FlexDirection.Column;
-            this.playbackControlsPanel.style.paddingLeft = 10f;
-            this.playbackControlsPanel.style.paddingRight = 10f;
+            this.playbackControlsPanel.style.flexGrow = 0f;
+            this.playbackControlsPanel.style.flexShrink = 1f;
+            this.playbackControlsPanel.style.alignSelf = Align.Center;
+            this.playbackControlsPanel.style.paddingLeft = 12f;
+            this.playbackControlsPanel.style.paddingRight = 12f;
             this.playbackControlsPanel.style.paddingTop = 8f;
             this.playbackControlsPanel.style.paddingBottom = 8f;
-            this.playbackControlsPanel.style.backgroundColor = new Color(0.04f, 0.05f, 0.06f, 0.86f);
+            this.playbackControlsPanel.style.backgroundColor = new Color(48f / 255f, 48f / 255f, 47f / 255f, 0.94f);
             this.playbackControlsPanel.style.display = DisplayStyle.None;
+            this.playbackControlsPanel.style.overflow = Overflow.Hidden;
             this.playbackControlsPanel.pickingMode = PickingMode.Position;
             this.playbackControlsPanel.RegisterCallback<PointerDownEvent>(this.OnPlaybackControlsPointerDown, TrickleDown.TrickleDown);
 
+            // VLC-style scrub: elapsed | track | total
             VisualElement scrubRow = new VisualElement();
             scrubRow.style.flexDirection = FlexDirection.Row;
             scrubRow.style.alignItems = Align.Center;
-            scrubRow.style.height = 28f;
+            scrubRow.style.height = 22f;
             scrubRow.style.marginBottom = 8f;
+
+            this.playbackTimeElapsedLabel = new Label("00:00");
+            this.playbackTimeElapsedLabel.style.width = 48f;
+            this.playbackTimeElapsedLabel.style.minWidth = 48f;
+            this.playbackTimeElapsedLabel.style.color = Color.white;
+            this.playbackTimeElapsedLabel.style.fontSize = 12f;
+            this.playbackTimeElapsedLabel.style.unityTextAlign = TextAnchor.MiddleRight;
+            this.playbackTimeElapsedLabel.style.marginRight = 8f;
+            this.playbackTimeElapsedLabel.pickingMode = PickingMode.Ignore;
+            scrubRow.Add(this.playbackTimeElapsedLabel);
 
             VisualElement timelineTrack = new VisualElement
             {
@@ -2451,8 +3207,10 @@ namespace PuckReplayMod
             };
             this.playbackTimelineTrack = timelineTrack;
             timelineTrack.style.flexGrow = 1f;
-            timelineTrack.style.height = 28f;
-            timelineTrack.style.backgroundColor = new Color(0.22f, 0.24f, 0.26f, 1f);
+            timelineTrack.style.height = 18f;
+            timelineTrack.style.position = Position.Relative;
+            timelineTrack.style.overflow = Overflow.Visible;
+            timelineTrack.style.backgroundColor = new Color(61f / 255f, 61f / 255f, 61f / 255f, 1f);
             timelineTrack.RegisterCallback<PointerDownEvent>(this.OnPlaybackTimelinePointerDown);
             timelineTrack.RegisterCallback<PointerMoveEvent>(this.OnPlaybackTimelinePointerMove);
             timelineTrack.RegisterCallback<PointerLeaveEvent>(this.OnPlaybackTimelinePointerLeave);
@@ -2466,10 +3224,22 @@ namespace PuckReplayMod
             this.playbackProgressBar.style.top = 0f;
             this.playbackProgressBar.style.bottom = 0f;
             this.playbackProgressBar.style.width = new StyleLength(new Length(0f, LengthUnit.Percent));
-            this.playbackProgressBar.style.backgroundColor = new Color(0.72f, 0.72f, 0.72f, 0.55f);
+            this.playbackProgressBar.style.backgroundColor = new Color(0.78f, 0.78f, 0.78f, 0.7f);
             this.playbackProgressBar.pickingMode = PickingMode.Ignore;
             timelineTrack.Add(this.playbackProgressBar);
             scrubRow.Add(timelineTrack);
+
+            this.playbackTimeTotalLabel = new Label("00:00");
+            this.playbackTimeTotalLabel.style.width = 48f;
+            this.playbackTimeTotalLabel.style.minWidth = 48f;
+            this.playbackTimeTotalLabel.style.color = Color.white;
+            this.playbackTimeTotalLabel.style.fontSize = 12f;
+            this.playbackTimeTotalLabel.style.unityTextAlign = TextAnchor.MiddleLeft;
+            this.playbackTimeTotalLabel.style.marginLeft = 8f;
+            this.playbackTimeTotalLabel.pickingMode = PickingMode.Ignore;
+            scrubRow.Add(this.playbackTimeTotalLabel);
+
+            this.playbackTimeLabel = null;
             this.playbackControlsPanel.Add(scrubRow);
 
             this.playbackTimelineTooltip = new Label();
@@ -2488,6 +3258,8 @@ namespace PuckReplayMod
             this.playbackTimelineTooltip.style.borderTopRightRadius = 3f;
             this.playbackTimelineTooltip.style.borderBottomLeftRadius = 3f;
             this.playbackTimelineTooltip.style.borderBottomRightRadius = 3f;
+            this.playbackTimelineTooltip.style.maxWidth = 280f;
+            this.playbackTimelineTooltip.style.whiteSpace = WhiteSpace.Normal;
             this.playbackTimelineTooltip.pickingMode = PickingMode.Ignore;
             this.playbackControlsPanel.Add(this.playbackTimelineTooltip);
 
@@ -2495,29 +3267,34 @@ namespace PuckReplayMod
             controlsRow.style.flexDirection = FlexDirection.Row;
             controlsRow.style.alignItems = Align.Center;
             controlsRow.style.height = 34f;
+            controlsRow.style.flexShrink = 0f;
+
+            // Transport group (VLC: primary play + seek together)
+            VisualElement transportGroup = this.CreatePlaybackControlGroup();
 
             Button stopButton = ReplayUiTools.CreateButton("EXIT", this.OnPlaybackExitClicked);
-            stopButton.style.width = 70f;
-            stopButton.style.minWidth = 70f;
+            stopButton.style.width = 64f;
+            stopButton.style.minWidth = 64f;
             stopButton.style.height = 32f;
             stopButton.style.minHeight = 32f;
             stopButton.style.marginRight = 6f;
             this.CenterPlaybackTextButton(stopButton);
-            controlsRow.Add(stopButton);
+            transportGroup.Add(stopButton);
 
             this.playbackPlayPauseButton = ReplayUiTools.CreateButton(string.Empty, this.OnPlaybackPlayPauseClicked);
-            this.playbackPlayPauseButton.style.width = 78f;
-            this.playbackPlayPauseButton.style.minWidth = 78f;
+            this.playbackPlayPauseButton.style.width = 44f;
+            this.playbackPlayPauseButton.style.minWidth = 44f;
             this.playbackPlayPauseButton.style.height = 32f;
             this.playbackPlayPauseButton.style.minHeight = 32f;
-            this.playbackPlayPauseButton.style.marginRight = 8f;
+            this.playbackPlayPauseButton.style.marginRight = 4f;
             this.playbackPlayPauseButton.style.alignItems = Align.Center;
             this.playbackPlayPauseButton.style.justifyContent = Justify.Center;
             this.playbackPlayPauseButton.style.paddingLeft = 0f;
             this.playbackPlayPauseButton.style.paddingRight = 0f;
             this.playbackPlayPauseButton.style.paddingTop = 0f;
             this.playbackPlayPauseButton.style.paddingBottom = 0f;
-            this.playbackPlayPauseIcon = new PlaybackPlayPauseIcon(PlaybackPlayPauseIconMode.Pause, 20f);
+            this.playbackPlayPauseButton.tooltip = "Play / Pause (Space)";
+            this.playbackPlayPauseIcon = new PlaybackPlayPauseIcon(PlaybackPlayPauseIconMode.Pause, 18f);
             this.playbackPlayPauseButton.Add(this.playbackPlayPauseIcon);
             this.playbackPlayPauseButton.RegisterCallback<MouseEnterEvent>(delegate
             {
@@ -2527,79 +3304,84 @@ namespace PuckReplayMod
             {
                 this.playbackPlayPauseIcon.SetColor(Color.white);
             });
-            controlsRow.Add(this.playbackPlayPauseButton);
+            transportGroup.Add(this.playbackPlayPauseButton);
 
-            Button backFiveButton = this.CreatePlaybackControlButton("seek-backward-5.svg", 24f, 46f, false, delegate
+            Button backFiveButton = this.CreatePlaybackControlButton("seek-backward-5.svg", 22f, 40f, false, delegate
             {
-                this.playback.SeekRelativeSeconds(-5f);
-                this.RefreshPlaybackControls();
-                this.RefreshPlaybackStatus();
+                this.SeekPlaybackRelativeSeconds(-5f);
             });
-            backFiveButton.tooltip = "Back 5 seconds";
-            controlsRow.Add(backFiveButton);
+            backFiveButton.tooltip = "Back 5 seconds (←)";
+            transportGroup.Add(backFiveButton);
 
-            Button backTickButton = this.CreatePlaybackControlButton("frame-previous.svg", 20f, 38f, true, delegate
+            Button backTickButton = this.CreatePlaybackControlButton("frame-previous.svg", 18f, 34f, true, delegate
             {
-                this.playback.SeekRelativeTicks(-1);
-                this.RefreshPlaybackControls();
-                this.RefreshPlaybackStatus();
+                this.SeekPlaybackRelativeTicks(-1);
             });
             backTickButton.tooltip = "Back 1 replay tick";
-            controlsRow.Add(backTickButton);
+            transportGroup.Add(backTickButton);
 
-            this.playbackTimeLabel = new Label("00:00 / 00:00");
-            this.playbackTimeLabel.style.width = 112f;
-            this.playbackTimeLabel.style.minWidth = 112f;
-            this.playbackTimeLabel.style.color = Color.white;
-            this.playbackTimeLabel.style.fontSize = 12f;
-            this.playbackTimeLabel.style.unityTextAlign = TextAnchor.MiddleCenter;
-            this.playbackTimeLabel.style.marginLeft = 4f;
-            this.playbackTimeLabel.style.marginRight = 8f;
-            controlsRow.Add(this.playbackTimeLabel);
-
-            Button forwardTickButton = this.CreatePlaybackControlButton("frame-next.svg", 20f, 38f, true, delegate
+            Button forwardTickButton = this.CreatePlaybackControlButton("frame-next.svg", 18f, 34f, true, delegate
             {
-                this.playback.SeekRelativeTicks(1);
-                this.RefreshPlaybackControls();
-                this.RefreshPlaybackStatus();
+                this.SeekPlaybackRelativeTicks(1);
             });
             forwardTickButton.tooltip = "Forward 1 replay tick";
-            controlsRow.Add(forwardTickButton);
+            transportGroup.Add(forwardTickButton);
 
-            Button forwardFiveButton = this.CreatePlaybackControlButton("seek-forward-5.svg", 24f, 46f, false, delegate
+            Button forwardFiveButton = this.CreatePlaybackControlButton("seek-forward-5.svg", 22f, 40f, false, delegate
             {
-                this.playback.SeekRelativeSeconds(5f);
-                this.RefreshPlaybackControls();
-                this.RefreshPlaybackStatus();
+                this.SeekPlaybackRelativeSeconds(5f);
             });
-            forwardFiveButton.tooltip = "Forward 5 seconds";
-            controlsRow.Add(forwardFiveButton);
+            forwardFiveButton.tooltip = "Forward 5 seconds (→)";
+            transportGroup.Add(forwardFiveButton);
+            controlsRow.Add(transportGroup);
+
+            controlsRow.Add(this.CreatePlaybackGroupSpacer());
+
+            // View / capture tools
+            VisualElement toolsGroup = this.CreatePlaybackControlGroup();
 
             this.playbackCaptureModeButton = ReplayUiTools.CreateButton(this.GetPlaybackCaptureModeButtonText(), delegate
             {
                 this.SetCaptureModeActive(!this.captureModeActive);
             });
-            this.playbackCaptureModeButton.style.width = 122f;
-            this.playbackCaptureModeButton.style.minWidth = 122f;
-            this.playbackCaptureModeButton.style.maxWidth = 122f;
+            this.playbackCaptureModeButton.style.width = 72f;
+            this.playbackCaptureModeButton.style.minWidth = 72f;
+            this.playbackCaptureModeButton.style.maxWidth = 72f;
             this.playbackCaptureModeButton.style.height = 32f;
             this.playbackCaptureModeButton.style.minHeight = 32f;
-            this.playbackCaptureModeButton.style.marginLeft = 8f;
-            this.playbackCaptureModeButton.tooltip = "Toggle clean-screen Capture Mode for recording clips.";
+            this.playbackCaptureModeButton.tooltip = "Toggle clean-screen Capture Mode for recording clips. Hotkey: " +
+                (this.settings != null ? this.settings.CaptureModeHotkey.Format() : "Alt");
             this.CenterPlaybackTextButton(this.playbackCaptureModeButton);
-            controlsRow.Add(this.playbackCaptureModeButton);
+            toolsGroup.Add(this.playbackCaptureModeButton);
 
-            this.playbackGameDropdown = ReplayUiTools.CreateDropdown(new List<string>
-            {
-                "Full replay"
-            }, "Full replay", this.OnPlaybackGameChanged);
-            this.playbackGameDropdown.style.width = 132f;
-            this.playbackGameDropdown.style.minWidth = 132f;
-            this.playbackGameDropdown.style.maxWidth = 132f;
-            this.playbackGameDropdown.style.marginLeft = 8f;
-            this.playbackGameDropdown.tooltip = "Game section";
-            this.RegisterPlaybackDropdownDebugCallbacks(this.playbackGameDropdown, "game");
-            controlsRow.Add(this.playbackGameDropdown);
+            Button screenshotButton = this.CreatePlaybackControlButton("camera.svg", 20f, 40f, false, this.OnPlaybackScreenshotClicked);
+            screenshotButton.style.marginLeft = 4f;
+            string screenshotKey = this.settings != null ? this.settings.ScreenshotHotkey.Format() : "Print Screen";
+            screenshotButton.tooltip = "Screenshot current view and upload to phlstats.com/photos (tags players in frame). Hotkey: " + screenshotKey;
+            toolsGroup.Add(screenshotButton);
+
+            this.playbackPhotoModeButton = ReplayUiTools.CreateButton("Photo ▾", this.TogglePlaybackPhotoMenu);
+            this.playbackPhotoModeButton.name = "PuckReplayModPhotoButton";
+            this.playbackPhotoModeButton.style.width = 92f;
+            this.playbackPhotoModeButton.style.minWidth = 92f;
+            this.playbackPhotoModeButton.style.maxWidth = 92f;
+            this.playbackPhotoModeButton.style.height = 32f;
+            this.playbackPhotoModeButton.style.minHeight = 32f;
+            this.playbackPhotoModeButton.style.marginLeft = 4f;
+            this.playbackPhotoModeButton.tooltip = "Photo tools: FOV, visibility, sticks, and jersey swaps.";
+            this.CenterPlaybackTextButton(this.playbackPhotoModeButton);
+            toolsGroup.Add(this.playbackPhotoModeButton);
+
+            this.playbackPhotoMenu = this.CreatePlaybackPhotoMenu();
+            this.root.Add(this.playbackPhotoMenu);
+            this.RefreshPlaybackPhotoMenu();
+
+            controlsRow.Add(toolsGroup);
+
+            controlsRow.Add(this.CreatePlaybackGroupSpacer());
+
+            // Camera / speed settings (far right, like VLC volume cluster)
+            VisualElement settingsGroup = this.CreatePlaybackControlGroup();
 
             this.playbackSpeedDropdown = ReplayUiTools.CreateDropdown(new List<string>
             {
@@ -2609,13 +3391,15 @@ namespace PuckReplayMod
                 "2x",
                 "4x"
             }, "1x", this.OnPlaybackSpeedChanged);
-            this.playbackSpeedDropdown.style.width = 82f;
-            this.playbackSpeedDropdown.style.minWidth = 82f;
-            this.playbackSpeedDropdown.style.maxWidth = 82f;
-            this.playbackSpeedDropdown.style.marginLeft = 8f;
+            this.playbackSpeedDropdown.style.width = 72f;
+            this.playbackSpeedDropdown.style.minWidth = 72f;
+            this.playbackSpeedDropdown.style.maxWidth = 72f;
+            this.playbackSpeedDropdown.style.flexShrink = 0f;
+            // Popover fits chip + checkmark; avoid the old 210px settings default.
+            this.playbackSpeedDropdown.userData = 100f;
             this.playbackSpeedDropdown.tooltip = "Playback speed";
             this.RegisterPlaybackDropdownDebugCallbacks(this.playbackSpeedDropdown, "speed");
-            controlsRow.Add(this.playbackSpeedDropdown);
+            settingsGroup.Add(this.playbackSpeedDropdown);
 
             this.playbackCameraModeDropdown = ReplayUiTools.CreateDropdown(new List<string>
             {
@@ -2623,25 +3407,40 @@ namespace PuckReplayMod
                 "1st person",
                 "3rd person"
             }, "Free", this.OnPlaybackCameraModeChanged);
-            this.playbackCameraModeDropdown.style.width = 118f;
-            this.playbackCameraModeDropdown.style.minWidth = 118f;
-            this.playbackCameraModeDropdown.style.maxWidth = 118f;
-            this.playbackCameraModeDropdown.style.marginLeft = 8f;
+            this.playbackCameraModeDropdown.style.width = 104f;
+            this.playbackCameraModeDropdown.style.minWidth = 104f;
+            this.playbackCameraModeDropdown.style.maxWidth = 104f;
+            this.playbackCameraModeDropdown.style.flexShrink = 0f;
+            this.playbackCameraModeDropdown.style.marginLeft = 6f;
             this.playbackCameraModeDropdown.tooltip = "Camera mode";
             this.RegisterPlaybackDropdownDebugCallbacks(this.playbackCameraModeDropdown, "camera mode");
-            controlsRow.Add(this.playbackCameraModeDropdown);
+            settingsGroup.Add(this.playbackCameraModeDropdown);
 
             this.playbackCameraTargetDropdown = ReplayUiTools.CreateDropdown(new List<string>
             {
                 "No players"
             }, "No players", this.OnPlaybackCameraTargetChanged);
-            this.playbackCameraTargetDropdown.style.width = 170f;
-            this.playbackCameraTargetDropdown.style.minWidth = 170f;
-            this.playbackCameraTargetDropdown.style.maxWidth = 170f;
+            this.playbackCameraTargetDropdown.style.width = 150f;
+            this.playbackCameraTargetDropdown.style.minWidth = 150f;
+            this.playbackCameraTargetDropdown.style.maxWidth = 150f;
+            this.playbackCameraTargetDropdown.style.flexShrink = 0f;
             this.playbackCameraTargetDropdown.style.marginLeft = 6f;
             this.playbackCameraTargetDropdown.tooltip = "POV player";
             this.RegisterPlaybackDropdownDebugCallbacks(this.playbackCameraTargetDropdown, "POV player");
-            controlsRow.Add(this.playbackCameraTargetDropdown);
+            settingsGroup.Add(this.playbackCameraTargetDropdown);
+
+            this.playbackKeysHelpButton = ReplayUiTools.CreateButton("?", this.TogglePlaybackKeysHelpOverlay);
+            this.playbackKeysHelpButton.style.width = 36f;
+            this.playbackKeysHelpButton.style.minWidth = 36f;
+            this.playbackKeysHelpButton.style.maxWidth = 36f;
+            this.playbackKeysHelpButton.style.height = 32f;
+            this.playbackKeysHelpButton.style.minHeight = 32f;
+            this.playbackKeysHelpButton.style.marginLeft = 8f;
+            this.playbackKeysHelpButton.tooltip = "Keyboard shortcuts";
+            this.CenterPlaybackTextButton(this.playbackKeysHelpButton);
+            settingsGroup.Add(this.playbackKeysHelpButton);
+
+            controlsRow.Add(settingsGroup);
 
             this.playbackControlsPanel.Add(controlsRow);
 
@@ -2649,7 +3448,332 @@ namespace PuckReplayMod
             this.root.Add(this.playbackControlsAnchor);
         }
 
+        private void TogglePlaybackKeysHelpOverlay()
+        {
+            if (this.playbackKeysHelpOverlay != null)
+            {
+                this.HidePlaybackKeysHelpOverlay();
+                return;
+            }
+
+            this.ShowPlaybackKeysHelpOverlay();
+        }
+
+        private void ShowPlaybackKeysHelpOverlay()
+        {
+            if (this.root == null || this.playback == null || !this.playback.IsPlaybackActive)
+            {
+                return;
+            }
+
+            this.HidePlaybackKeysHelpOverlay();
+
+            this.SetPlaybackUiMouseRequired(true);
+
+            this.playbackKeysHelpOverlay = new VisualElement
+            {
+                name = "PuckReplayModPlaybackKeysHelp"
+            };
+            this.playbackKeysHelpOverlay.style.position = Position.Absolute;
+            this.playbackKeysHelpOverlay.style.left = 0f;
+            this.playbackKeysHelpOverlay.style.right = 0f;
+            this.playbackKeysHelpOverlay.style.top = 0f;
+            this.playbackKeysHelpOverlay.style.bottom = 0f;
+            this.playbackKeysHelpOverlay.style.alignItems = Align.Center;
+            this.playbackKeysHelpOverlay.style.justifyContent = Justify.Center;
+            this.playbackKeysHelpOverlay.style.backgroundColor = new Color(0f, 0f, 0f, 0.55f);
+            this.playbackKeysHelpOverlay.pickingMode = PickingMode.Position;
+            this.playbackKeysHelpOverlay.RegisterCallback<PointerDownEvent>(delegate(PointerDownEvent evt)
+            {
+                // Do not close mid-key-listen (UI guide §6.9 / §8).
+                if (ReplayHotkeySettingsSection.IsListening)
+                {
+                    return;
+                }
+
+                if (evt.target == this.playbackKeysHelpOverlay)
+                {
+                    this.HidePlaybackKeysHelpOverlay();
+                }
+            });
+
+            VisualElement panel = new VisualElement();
+            panel.style.width = 580f;
+            panel.style.maxWidth = new StyleLength(new Length(92f, LengthUnit.Percent));
+            panel.style.maxHeight = new StyleLength(new Length(78f, LengthUnit.Percent));
+            panel.style.backgroundColor = new Color(48f / 255f, 48f / 255f, 47f / 255f, 0.98f);
+            panel.style.paddingLeft = 16f;
+            panel.style.paddingRight = 16f;
+            panel.style.paddingTop = 14f;
+            panel.style.paddingBottom = 14f;
+            panel.style.borderTopWidth = 1f;
+            panel.style.borderBottomWidth = 1f;
+            panel.style.borderLeftWidth = 1f;
+            panel.style.borderRightWidth = 1f;
+            panel.style.borderTopColor = new Color(0.58f, 0.58f, 0.60f, 1f);
+            panel.style.borderBottomColor = new Color(0.58f, 0.58f, 0.60f, 1f);
+            panel.style.borderLeftColor = new Color(0.58f, 0.58f, 0.60f, 1f);
+            panel.style.borderRightColor = new Color(0.58f, 0.58f, 0.60f, 1f);
+            panel.RegisterCallback<PointerDownEvent>(delegate(PointerDownEvent evt)
+            {
+                evt.StopPropagation();
+            });
+
+            VisualElement header = new VisualElement();
+            header.style.flexDirection = FlexDirection.Row;
+            header.style.alignItems = Align.Center;
+            header.style.justifyContent = Justify.SpaceBetween;
+            header.style.marginBottom = 10f;
+
+            Label title = ReplayUiTools.CreateConfigurationLabel("KEYBOARD SHORTCUTS");
+            title.style.fontSize = 16f;
+            title.style.color = Color.white;
+            title.style.marginBottom = 0f;
+            header.Add(title);
+
+            Button closeButton = ReplayUiTools.CreateButton("CLOSE", this.HidePlaybackKeysHelpOverlay);
+            closeButton.style.width = 88f;
+            closeButton.style.minWidth = 88f;
+            closeButton.style.height = 32f;
+            closeButton.style.minHeight = 32f;
+            this.CenterPlaybackTextButton(closeButton);
+            header.Add(closeButton);
+            panel.Add(header);
+
+            VisualElement warningPanel = ReplayHotkeySettingsSection.CreateWarningPanel();
+            panel.Add(warningPanel);
+
+            Label hint = ReplayUiTools.CreateNote("Click a key chip to rebind (same Hotkeys settings). Escape cancels listening first, then closes this panel.");
+            hint.style.marginTop = 0f;
+            hint.style.marginBottom = 8f;
+            panel.Add(hint);
+
+            ScrollView scroll = new ScrollView();
+            scroll.style.flexGrow = 1f;
+            scroll.style.minHeight = 0f;
+            scroll.style.maxHeight = 440f;
+
+            this.AddPlaybackKeysHelpSection(scroll, "TRANSPORT", new[]
+            {
+                new KeyValuePair<string, string>("Space", "Play / pause"),
+                new KeyValuePair<string, string>("← / →", "Seek 5 seconds"),
+                new KeyValuePair<string, string>("Shift + ← / →", "Seek 0.5 seconds"),
+                new KeyValuePair<string, string>("Ctrl + ← / →", "Seek 30 seconds")
+            });
+
+            this.AddPlaybackKeysHelpSection(scroll, "FREE CAMERA", new[]
+            {
+                new KeyValuePair<string, string>("W A S D", "Move"),
+                new KeyValuePair<string, string>("E", "Raise camera"),
+                new KeyValuePair<string, string>("Q", "Lower camera"),
+                new KeyValuePair<string, string>("Shift", "Move 2.5x faster"),
+                new KeyValuePair<string, string>("RMB + drag", "Look around")
+            });
+
+            this.AddPlaybackKeysHelpHeading(scroll, "PLAYBACK UI");
+            if (this.settings != null)
+            {
+                scroll.Add(ReplayHotkeySettingsSection.CreateHelpKeybindRow(
+                    this,
+                    warningPanel,
+                    "Toggle capture mode",
+                    "Hide / show UI (capture mode)",
+                    "Hides or restores capture-mode UI elements while watching a replay.",
+                    this.settings.CaptureModeHotkey,
+                    delegate(ReplayHotkey value)
+                    {
+                        this.settings.CaptureModeHotkey = value;
+                        this.SaveSettings();
+                    }));
+
+                scroll.Add(ReplayHotkeySettingsSection.CreateHelpKeybindRow(
+                    this,
+                    warningPanel,
+                    "Screenshot / upload photo",
+                    "Screenshot and upload photo",
+                    "Captures the current view and uploads to phlstats.com/photos.",
+                    this.settings.ScreenshotHotkey,
+                    delegate(ReplayHotkey value)
+                    {
+                        this.settings.ScreenshotHotkey = value;
+                        this.SaveSettings();
+                    }));
+
+                scroll.Add(ReplayHotkeySettingsSection.CreateHelpKeybindRow(
+                    this,
+                    warningPanel,
+                    "Toggle status badge",
+                    "Toggle status badge",
+                    "Show or hide the Replay Mod status badge.",
+                    this.settings.ToggleStatusBadgeHotkey,
+                    delegate(ReplayHotkey value)
+                    {
+                        this.settings.ToggleStatusBadgeHotkey = value;
+                        this.SaveSettings();
+                    }));
+
+                scroll.Add(ReplayHotkeySettingsSection.CreateHelpKeybindRow(
+                    this,
+                    warningPanel,
+                    "Toggle replay time",
+                    "Toggle replay time overlay",
+                    "Show or hide the replay time display.",
+                    this.settings.ToggleReplayTimeHotkey,
+                    delegate(ReplayHotkey value)
+                    {
+                        this.settings.ToggleReplayTimeHotkey = value;
+                        this.SaveSettings();
+                    }));
+            }
+
+            this.AddPlaybackKeysHelpSection(scroll, "PANEL", new[]
+            {
+                new KeyValuePair<string, string>("Esc", "Cancel key listen / close this help")
+            });
+
+            panel.Add(scroll);
+            this.playbackKeysHelpOverlay.Add(panel);
+            this.root.Add(this.playbackKeysHelpOverlay);
+            this.RefreshPlaybackControls();
+        }
+
+        private void AddPlaybackKeysHelpHeading(VisualElement parent, string heading)
+        {
+            Label section = ReplayUiTools.CreateConfigurationLabel(heading);
+            section.style.fontSize = 12f;
+            section.style.color = new Color(0.90f, 0.90f, 0.50f, 1f);
+            section.style.marginTop = 6f;
+            section.style.marginBottom = 6f;
+            parent.Add(section);
+        }
+
+        private void AddPlaybackKeysHelpSection(VisualElement parent, string heading, KeyValuePair<string, string>[] rows)
+        {
+            this.AddPlaybackKeysHelpHeading(parent, heading);
+
+            for (int i = 0; i < rows.Length; i++)
+            {
+                VisualElement row = new VisualElement();
+                row.style.flexDirection = FlexDirection.Row;
+                row.style.alignItems = Align.Center;
+                row.style.minHeight = 28f;
+                row.style.marginBottom = 4f;
+                row.style.paddingLeft = 8f;
+                row.style.paddingRight = 8f;
+                row.style.paddingTop = 4f;
+                row.style.paddingBottom = 4f;
+                row.style.backgroundColor = new Color(61f / 255f, 61f / 255f, 61f / 255f, 1f);
+
+                Label keyLabel = new Label(rows[i].Key);
+                keyLabel.style.width = 160f;
+                keyLabel.style.minWidth = 160f;
+                keyLabel.style.color = Color.white;
+                keyLabel.style.fontSize = 12f;
+                keyLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
+                keyLabel.style.unityTextAlign = TextAnchor.MiddleLeft;
+                row.Add(keyLabel);
+
+                Label descLabel = new Label(rows[i].Value);
+                descLabel.style.flexGrow = 1f;
+                descLabel.style.color = ReplayUiTools.BodyTextColor;
+                descLabel.style.fontSize = 12f;
+                descLabel.style.unityTextAlign = TextAnchor.MiddleLeft;
+                descLabel.style.whiteSpace = WhiteSpace.Normal;
+                row.Add(descLabel);
+
+                parent.Add(row);
+            }
+        }
+
+        private void HidePlaybackKeysHelpOverlay()
+        {
+            ReplayHotkeySettingsSection.CancelListening();
+
+            if (this.playbackKeysHelpOverlay != null && this.playbackKeysHelpOverlay.parent != null)
+            {
+                this.playbackKeysHelpOverlay.parent.Remove(this.playbackKeysHelpOverlay);
+            }
+
+            this.playbackKeysHelpOverlay = null;
+        }
+
+        private void PollPlaybackKeysHelpEscape()
+        {
+            if (this.playbackKeysHelpOverlay == null)
+            {
+                return;
+            }
+
+            if (!this.IsKeyPressed(KeyCode.Escape))
+            {
+                return;
+            }
+
+            // Escape cancels an in-progress bind first; second press closes the panel.
+            if (ReplayHotkeySettingsSection.IsListening)
+            {
+                ReplayHotkeySettingsSection.CancelListening();
+                return;
+            }
+
+            this.HidePlaybackKeysHelpOverlay();
+        }
+
+        private VisualElement CreatePlaybackControlGroup()
+        {
+            VisualElement group = new VisualElement();
+            group.style.flexDirection = FlexDirection.Row;
+            group.style.alignItems = Align.Center;
+            group.style.flexShrink = 0f;
+            return group;
+        }
+
+        private VisualElement CreatePlaybackGroupSpacer()
+        {
+            VisualElement spacer = new VisualElement();
+            spacer.style.flexGrow = 1f;
+            spacer.style.minWidth = 12f;
+            spacer.style.height = 1f;
+            spacer.pickingMode = PickingMode.Ignore;
+            return spacer;
+        }
+
+        private void SeekPlaybackRelativeSeconds(float deltaSeconds)
+        {
+            if (this.playback == null || !this.playback.IsPlaybackActive)
+            {
+                return;
+            }
+
+            this.playback.SeekRelativeSeconds(deltaSeconds);
+            this.RefreshPlaybackControls();
+            this.RefreshPlaybackStatus();
+        }
+
+        private void SeekPlaybackRelativeTicks(int deltaTicks)
+        {
+            if (this.playback == null || !this.playback.IsPlaybackActive)
+            {
+                return;
+            }
+
+            this.playback.SeekRelativeTicks(deltaTicks);
+            this.RefreshPlaybackControls();
+            this.RefreshPlaybackStatus();
+        }
+
         private Button CreatePlaybackControlButton(string iconFileName, float iconSize, float width, bool repeatOnHold, Action action)
+        {
+            return this.CreatePlaybackControlButton(iconFileName, iconSize, width, repeatOnHold, action, true);
+        }
+
+        private Button CreatePlaybackControlButton(
+            string iconFileName,
+            float iconSize,
+            float width,
+            bool repeatOnHold,
+            Action action,
+            bool manageIconHover)
         {
             Button button = ReplayUiTools.CreateButton(string.Empty, delegate
             {
@@ -2685,14 +3809,17 @@ namespace PuckReplayMod
 
             VisualElement icon = ReplayUiTools.CreateSvgIcon(iconFileName, iconSize, Color.white);
             button.Add(icon);
-            button.RegisterCallback<MouseEnterEvent>(delegate
+            if (manageIconHover)
             {
-                ReplayUiTools.SetSvgIconColor(icon, Color.black);
-            });
-            button.RegisterCallback<MouseLeaveEvent>(delegate
-            {
-                ReplayUiTools.SetSvgIconColor(icon, Color.white);
-            });
+                button.RegisterCallback<MouseEnterEvent>(delegate
+                {
+                    ReplayUiTools.SetSvgIconColor(icon, Color.black);
+                });
+                button.RegisterCallback<MouseLeaveEvent>(delegate
+                {
+                    ReplayUiTools.SetSvgIconColor(icon, Color.white);
+                });
+            }
 
             if (repeatOnHold)
             {
@@ -2794,6 +3921,11 @@ namespace PuckReplayMod
 
         private void OnPlaybackControlsPointerDown(PointerDownEvent evt)
         {
+            if (IsUnderElement(evt.target as VisualElement, this.playbackKeysHelpButton))
+            {
+                return;
+            }
+
             if (this.IsPlaybackControlInputAllowed())
             {
                 this.LogPlaybackUiDebug("Allowed playback controls pointer down: " + this.GetPlaybackInputDebugState(evt), true);
@@ -2802,6 +3934,27 @@ namespace PuckReplayMod
 
             this.LogPlaybackUiDebug("Blocked playback controls pointer down: " + this.GetPlaybackInputDebugState(evt), true);
             evt.StopImmediatePropagation();
+        }
+
+        private static bool IsUnderElement(VisualElement element, VisualElement ancestor)
+        {
+            if (element == null || ancestor == null)
+            {
+                return false;
+            }
+
+            VisualElement current = element;
+            while (current != null)
+            {
+                if (current == ancestor)
+                {
+                    return true;
+                }
+
+                current = current.parent;
+            }
+
+            return false;
         }
 
         private void RegisterPlaybackDropdownDebugCallbacks(PopupField<string> dropdown, string name)
@@ -2894,7 +4047,6 @@ namespace PuckReplayMod
                 ", root=" + FormatElementRect(this.root) +
                 ", managerVisible=" + this.isManagerVisible +
                 ", captureMode=" + this.captureModeActive +
-                ", uiInputActive=" + this.playbackUiInputActive +
                 ", mouseRequired=" + this.playbackUiMouseRequiredApplied);
         }
 
@@ -3025,11 +4177,7 @@ namespace PuckReplayMod
         {
             VisualElement target = evt != null ? evt.target as VisualElement : null;
             string targetName = target != null ? (string.IsNullOrEmpty(target.name) ? target.GetType().Name : target.name) : "unknown";
-            bool keyHeld = this.settings != null && this.IsKeyHeld(this.settings.PlaybackUiInputHotkey);
             return "target=" + targetName +
-                ", active=" + this.playbackUiInputActive +
-                ", mode=" + (this.settings != null ? this.settings.PlaybackUiInputMode.ToString() : "none") +
-                ", keyHeld=" + keyHeld +
                 ", mouseRequiredApplied=" + this.playbackUiMouseRequiredApplied +
                 ", managerVisible=" + this.isManagerVisible +
                 ", playbackActive=" + (this.playback != null && this.playback.IsPlaybackActive);
@@ -3253,6 +4401,32 @@ namespace PuckReplayMod
             });
             headerActions.Add(this.updateBadgeButton);
 
+            this.premiumBadgeButton = ReplayUiTools.CreateButton("Premium Sign in", this.OnPremiumHeaderClicked);
+            this.premiumBadgeButton.style.height = 32f;
+            this.premiumBadgeButton.style.minHeight = 32f;
+            this.premiumBadgeButton.style.marginRight = 8f;
+            this.premiumBadgeButton.style.paddingLeft = 10f;
+            this.premiumBadgeButton.style.paddingRight = 10f;
+            this.premiumBadgeButton.style.fontSize = 13f;
+            this.premiumBadgeButton.style.backgroundColor = new StyleColor(new Color(0.86f, 0.66f, 0.18f, 1f));
+            this.premiumBadgeButton.style.color = Color.black;
+            this.premiumBadgeButton.RegisterCallback<MouseLeaveEvent>(delegate
+            {
+                this.RefreshPremiumBadge();
+            });
+            headerActions.Add(this.premiumBadgeButton);
+
+            this.premiumSignOutButton = ReplayUiTools.CreateButton("SIGN OUT", this.SignOutPhlLibrary);
+            this.premiumSignOutButton.style.height = 32f;
+            this.premiumSignOutButton.style.minHeight = 32f;
+            this.premiumSignOutButton.style.marginRight = 10f;
+            this.premiumSignOutButton.style.paddingLeft = 10f;
+            this.premiumSignOutButton.style.paddingRight = 10f;
+            this.premiumSignOutButton.style.fontSize = 13f;
+            this.premiumSignOutButton.style.display = DisplayStyle.None;
+            this.premiumSignOutButton.tooltip = "Sign out of PHL / Steam session used for league downloads.";
+            headerActions.Add(this.premiumSignOutButton);
+
             this.storageBadgeButton = ReplayUiTools.CreateButton("STORAGE 0%", delegate
             {
                 this.ShowSection("Storage");
@@ -3275,6 +4449,7 @@ namespace PuckReplayMod
             headerActions.Add(this.CreateVanillaCloseButton());
             this.managerPanel.Add(header);
             this.RefreshUpdateBadge();
+            this.RefreshPremiumBadge();
             this.RefreshStorageBadge();
         }
 
@@ -3319,6 +4494,8 @@ namespace PuckReplayMod
             VisualElement body = new VisualElement();
             body.style.flexDirection = FlexDirection.Row;
             body.style.flexGrow = 1f;
+            body.style.minHeight = 0f;
+            body.style.overflow = Overflow.Hidden;
 
             VisualElement sidebar = new VisualElement();
             sidebar.style.width = new StyleLength(new Length(28f, LengthUnit.Percent));
@@ -3326,10 +4503,12 @@ namespace PuckReplayMod
             sidebar.style.maxWidth = 250f;
             sidebar.style.backgroundColor = new StyleColor(ReplayUiTools.ControlColor);
             sidebar.style.flexShrink = 0f;
+            sidebar.style.minHeight = 0f;
             body.Add(sidebar);
 
             ScrollView sidebarScroll = new ScrollView();
             sidebarScroll.style.flexGrow = 1f;
+            sidebarScroll.style.minHeight = 0f;
             sidebar.Add(sidebarScroll);
 
             for (int i = 0; i < this.sectionNames.Count; i++)
@@ -3347,7 +4526,12 @@ namespace PuckReplayMod
             {
                 name = "PuckReplayModManagerContentHost"
             };
+            this.contentHost.style.flexDirection = FlexDirection.Column;
             this.contentHost.style.flexGrow = 1f;
+            this.contentHost.style.flexShrink = 1f;
+            this.contentHost.style.minHeight = 0f;
+            this.contentHost.style.minWidth = 0f;
+            this.contentHost.style.overflow = Overflow.Hidden;
             body.Add(this.contentHost);
             this.managerPanel.Add(body);
         }
@@ -3361,7 +4545,7 @@ namespace PuckReplayMod
             this.managerPanel.Add(footer);
         }
 
-        private void ShowSection(string sectionName)
+        internal void ShowSection(string sectionName)
         {
             if (this.contentHost == null)
             {
@@ -3404,6 +4588,8 @@ namespace PuckReplayMod
             }
 
             this.content.Clear();
+            this.ClearPhlLibraryPanelBindings();
+            this.librarySourceButtons.Clear();
 
             if (sectionName == "Recording")
             {
@@ -3424,6 +4610,10 @@ namespace PuckReplayMod
             else if (sectionName == "Storage")
             {
                 ReplayStorageSection.Create(this, this.content);
+            }
+            else if (sectionName == "Guide")
+            {
+                ReplayGuideSection.Create(this, this.content);
             }
             else if (sectionName == "About / Updates")
             {
@@ -3564,6 +4754,113 @@ namespace PuckReplayMod
                 ? new Color(0.9f, 0.16f, 0.12f, 1f)
                 : new Color(0.95f, 0.72f, 0.16f, 1f));
             badge.style.color = Color.black;
+        }
+
+        private void OnPremiumHeaderClicked()
+        {
+            if (this.phlLibrary == null)
+            {
+                Application.OpenURL(ReplayModConstants.PhlPremiumUrl);
+                return;
+            }
+
+            if (this.phlLibrary.AuthState == PhlAuthState.Authenticating)
+            {
+                return;
+            }
+
+            if (this.phlLibrary.AuthState != PhlAuthState.SignedIn)
+            {
+                this.SignInPhlLibrary();
+                return;
+            }
+
+            if (!this.phlLibrary.IsPremium)
+            {
+                Application.OpenURL(ReplayModConstants.PhlPremiumUrl);
+                return;
+            }
+
+            Application.OpenURL(ReplayModConstants.PhlPremiumUrl);
+        }
+
+        internal void RefreshPremiumBadge()
+        {
+            Color gold = new Color(0.86f, 0.66f, 0.18f, 1f);
+
+            if (this.premiumStatusLabel != null)
+            {
+                this.premiumStatusLabel.style.display = DisplayStyle.None;
+            }
+
+            if (this.premiumBadgeButton != null)
+            {
+                this.premiumBadgeButton.style.display = DisplayStyle.Flex;
+                this.premiumBadgeButton.style.backgroundColor = new StyleColor(gold);
+                this.premiumBadgeButton.style.color = Color.black;
+
+                bool authenticating = this.phlLibrary != null && this.phlLibrary.AuthState == PhlAuthState.Authenticating;
+                bool signedIn = this.phlLibrary != null && this.phlLibrary.AuthState == PhlAuthState.SignedIn;
+                string sessionToken;
+                bool validSession = signedIn && this.phlLibrary.TryGetBearerToken(out sessionToken);
+                bool premium = validSession && this.phlLibrary.IsPremium;
+                string displayName = signedIn ? this.phlLibrary.DisplayName : null;
+
+                this.premiumBadgeButton.SetEnabled(!authenticating);
+                if (authenticating)
+                {
+                    this.premiumBadgeButton.text = "Signing in…";
+                    this.premiumBadgeButton.tooltip = "Signing in with Steam…";
+                }
+                else if (signedIn && !validSession)
+                {
+                    this.premiumBadgeButton.text = "Session expired";
+                    this.premiumBadgeButton.tooltip = "Steam session expired. Click to sign in again.";
+                }
+                else if (signedIn && !string.IsNullOrEmpty(displayName))
+                {
+                    this.premiumBadgeButton.text = TruncatePremiumDisplayName(displayName);
+                    this.premiumBadgeButton.tooltip = premium
+                        ? (displayName + " — PHL Premium connected. Click to manage on phlstats.com.")
+                        : (displayName + " — signed in. PHL Premium required for league downloads.");
+                }
+                else if (signedIn)
+                {
+                    this.premiumBadgeButton.text = premium ? "Premium" : "Signed in";
+                    this.premiumBadgeButton.tooltip = premium
+                        ? "PHL Premium connected. Click to manage on phlstats.com."
+                        : "Signed in, but PHL Premium is required. Opens phlstats.com/premium.";
+                }
+                else
+                {
+                    this.premiumBadgeButton.text = "Premium Sign in";
+                    this.premiumBadgeButton.tooltip = "Sign in with Steam. League replays also need PHL Premium; PUGs do not.";
+                }
+            }
+
+            if (this.premiumSignOutButton != null)
+            {
+                bool signedIn = this.phlLibrary != null && this.phlLibrary.AuthState == PhlAuthState.SignedIn;
+                bool authenticating = this.phlLibrary != null && this.phlLibrary.AuthState == PhlAuthState.Authenticating;
+                this.premiumSignOutButton.style.display = signedIn ? DisplayStyle.Flex : DisplayStyle.None;
+                this.premiumSignOutButton.SetEnabled(signedIn && !authenticating);
+            }
+        }
+
+        private static string TruncatePremiumDisplayName(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                return "Premium";
+            }
+
+            const int maxChars = 18;
+            if (name.Length <= maxChars)
+            {
+                return name;
+            }
+
+            return name.Substring(0, maxChars - 1) + "…";
         }
 
         private void RefreshStorageBadge()
@@ -3822,7 +5119,11 @@ namespace PuckReplayMod
             {
                 name = "PuckReplayModManagerContent"
             };
+            sectionContent.style.flexDirection = FlexDirection.Column;
             sectionContent.style.flexGrow = 1f;
+            sectionContent.style.flexShrink = 1f;
+            sectionContent.style.minHeight = 0f;
+            sectionContent.style.minWidth = 0f;
             sectionContent.style.paddingLeft = 18f;
             sectionContent.style.paddingRight = 18f;
             sectionContent.style.paddingTop = 16f;
@@ -3903,15 +5204,13 @@ namespace PuckReplayMod
             this.managerPanel.pickingMode = PickingMode.Position;
             this.ShowSection(this.selectedSection);
             this.RefreshPlaybackControls();
+            this.RefreshPremiumBadge();
             this.RefreshStorageBadge();
             this.StartAutomaticUpdateCheck();
 
             try
             {
-                GlobalStateManager.SetUIState(new Dictionary<string, object>
-                {
-                    { "isMouseRequired", true }
-                });
+                PuckRefs.SetMouseRequired(true);
             }
             catch (Exception)
             {
@@ -3954,6 +5253,110 @@ namespace PuckReplayMod
             }
         }
 
+        internal void BindPhlLibraryPanel(Button authButton, Label authLabel, Label statusLabel, Label progressLabel, VisualElement list)
+        {
+            this.PhlAuthButton = authButton;
+            this.PhlAuthLabel = authLabel;
+            this.PhlStatusLabel = statusLabel;
+            this.PhlProgressLabel = progressLabel;
+            this.PhlList = list;
+            this.lastPhlCatalogRevision = -1;
+            this.lastPhlStatusMessage = null;
+            this.lastPhlDownloadInProgress = false;
+            this.lastPhlDownloadProgress = -1f;
+            this.lastPhlAuthState = PhlAuthState.SignedOut;
+            this.lastPhlIsPremium = false;
+        }
+
+        internal void ClearPhlLibraryPanelBindings()
+        {
+            this.PhlAuthButton = null;
+            this.PhlCancelDownloadButton = null;
+            this.PhlAuthLabel = null;
+            this.PhlStatusLabel = null;
+            this.PhlProgressLabel = null;
+            this.PhlList = null;
+            this.PhlAuthBar = null;
+        }
+
+        internal void RefreshPhlLibraryPanel()
+        {
+            if (this.phlLibrary == null)
+            {
+                return;
+            }
+
+            this.lastPhlCatalogRevision = this.phlLibrary.CatalogRevision;
+            this.lastPhlStatusMessage = this.phlLibrary.StatusMessage;
+            this.lastPhlDownloadInProgress = this.phlLibrary.DownloadInProgress;
+            this.lastPhlDownloadProgress = this.phlLibrary.DownloadProgress;
+
+            ReplayLibrarySection.RefreshPhlFeedbackOnly(this);
+            if (this.isManagerVisible && this.selectedSection == "Library")
+            {
+                this.RefreshReplayList();
+            }
+        }
+
+        private void TickPhlLibrary()
+        {
+            if (this.phlLibrary == null)
+            {
+                return;
+            }
+
+            this.phlLibrary.Tick();
+            if (this.phlJerseys != null)
+            {
+                this.phlJerseys.Tick();
+                bool playbackActive = this.playback != null && this.playback.IsPlaybackActive;
+                if (this.lastPlaybackActiveForJerseys && !playbackActive)
+                {
+                    this.phlJerseys.Restore();
+                    this.activePhotoTeamContext = null;
+                    this.RefreshPlaybackPhotoMenu();
+                }
+
+                this.lastPlaybackActiveForJerseys = playbackActive;
+            }
+
+            // Header Premium auth must update even on Local / non-Library tabs.
+            PhlAuthState authState = this.phlLibrary.AuthState;
+            bool isPremium = this.phlLibrary.IsPremium;
+            bool authChanged = authState != this.lastPhlAuthState || isPremium != this.lastPhlIsPremium;
+            if (authChanged)
+            {
+                this.lastPhlAuthState = authState;
+                this.lastPhlIsPremium = isPremium;
+                this.RefreshPremiumBadge();
+            }
+
+            this.TryConsumePendingPhlPlayAfterAuth();
+            if (!this.isManagerVisible || this.selectedSection != "Library" || this.IsLocalLibrarySource)
+            {
+                return;
+            }
+
+            bool downloadStateChanged = this.phlLibrary.DownloadInProgress != this.lastPhlDownloadInProgress;
+            bool catalogChanged = this.phlLibrary.CatalogRevision != this.lastPhlCatalogRevision;
+            bool statusChanged = !string.Equals(this.phlLibrary.StatusMessage, this.lastPhlStatusMessage, StringComparison.Ordinal);
+            bool progressChanged = Mathf.Abs(this.phlLibrary.DownloadProgress - this.lastPhlDownloadProgress) >= 0.01f;
+
+            if (catalogChanged || downloadStateChanged || statusChanged || authChanged)
+            {
+                this.RefreshPhlLibraryPanel();
+                return;
+            }
+
+            // Progress ticks only update the sticky banner — avoid rebuilding the list (scroll jump).
+            if (progressChanged || this.phlLibrary.DownloadInProgress)
+            {
+                this.lastPhlDownloadProgress = this.phlLibrary.DownloadProgress;
+                this.lastPhlStatusMessage = this.phlLibrary.StatusMessage;
+                ReplayLibrarySection.RefreshPhlFeedbackOnly(this);
+            }
+        }
+
         private void HideManager()
         {
             if (this.managerPanel == null)
@@ -3961,6 +5364,7 @@ namespace PuckReplayMod
                 return;
             }
 
+            ReplayUiTools.DismissOpenDropdownPopovers(this.root);
             this.isManagerVisible = false;
             this.managerPanel.style.display = DisplayStyle.None;
             this.root.pickingMode = PickingMode.Ignore;
@@ -3981,7 +5385,7 @@ namespace PuckReplayMod
 
         private void RequestManagerClose()
         {
-            EventManager.TriggerEvent("Event_OnReplayManagerClickClose", null);
+            LegacyEvents.Trigger("Event_OnReplayManagerClickClose", null);
         }
 
         private void PollManagerCloseHotkey()
@@ -3997,45 +5401,325 @@ namespace PuckReplayMod
             }
         }
 
-        private void PollPlaybackUiInputHotkey()
+        private void PollPlaybackTransportHotkeys()
         {
-            if (this.settings == null || this.playback == null || !this.playback.IsPlaybackActive)
+            if (this.playback == null || !this.playback.IsPlaybackActive || this.isManagerVisible)
             {
-                if (this.playbackUiInputActive)
-                {
-                    this.playbackUiInputActive = false;
-                    this.RefreshPlaybackControls();
-                }
-
                 return;
             }
 
-            if (this.IsCaptureModeHidingPlaybackControls())
+            if (this.IsKeyPressed(KeyCode.Space))
             {
-                if (this.playbackUiInputActive)
-                {
-                    this.playbackUiInputActive = false;
-                    this.RefreshPlaybackControls();
-                }
-
-                this.SetPlaybackUiMouseRequired(false);
-                return;
-            }
-
-            bool previous = this.playbackUiInputActive;
-            if (this.settings.PlaybackUiInputMode == ReplayPlaybackUiInputMode.Hold)
-            {
-                this.playbackUiInputActive = this.IsKeyHeld(this.settings.PlaybackUiInputHotkey);
-            }
-            else if (this.IsKeyPressed(this.settings.PlaybackUiInputHotkey))
-            {
-                this.playbackUiInputActive = !this.playbackUiInputActive;
-            }
-
-            if (previous != this.playbackUiInputActive)
-            {
-                this.LogPlaybackUiDebug("Playback UI input active changed: " + previous + " -> " + this.playbackUiInputActive + ".", false);
+                this.playback.TogglePause();
                 this.RefreshPlaybackControls();
+                return;
+            }
+
+            float seekSeconds;
+            if (this.TryGetPlaybackArrowSeekSeconds(out seekSeconds))
+            {
+                this.SeekPlaybackRelativeSeconds(seekSeconds);
+            }
+        }
+
+        private bool TryGetPlaybackArrowSeekSeconds(out float deltaSeconds)
+        {
+            deltaSeconds = 0f;
+            float magnitude;
+            if (this.TryGetArrowSeekMagnitude(KeyCode.LeftArrow, out magnitude))
+            {
+                deltaSeconds = -magnitude;
+                return true;
+            }
+
+            if (this.TryGetArrowSeekMagnitude(KeyCode.RightArrow, out magnitude))
+            {
+                deltaSeconds = magnitude;
+                return true;
+            }
+
+            return false;
+        }
+
+        private bool TryGetArrowSeekMagnitude(KeyCode arrow, out float seconds)
+        {
+            seconds = 0f;
+            if (this.IsKeyPressed(ReplayHotkey.FromKey(arrow).WithModifiers(true, false, false)))
+            {
+                seconds = 30f;
+                return true;
+            }
+
+            if (this.IsKeyPressed(ReplayHotkey.FromKey(arrow).WithModifiers(false, false, true)))
+            {
+                seconds = 0.5f;
+                return true;
+            }
+
+            if (this.IsKeyPressed(ReplayHotkey.FromKey(arrow)))
+            {
+                seconds = 5f;
+                return true;
+            }
+
+            return false;
+        }
+
+        private void OnPlaybackScreenshotClicked()
+        {
+            if (this.screenshotCaptureInProgress || this.pendingScreenshotAfterAuth)
+            {
+                this.SetPhotoStatus("Screenshot already in progress…", 2.5f);
+                return;
+            }
+
+            if (this.playback == null || !this.playback.IsPlaybackActive)
+            {
+                this.SetPhotoStatus("Start a replay first.", 3f);
+                return;
+            }
+
+            if (this.phlLibrary == null)
+            {
+                this.SetPhotoStatus("PHL client unavailable.", 3f);
+                return;
+            }
+
+            if (this.phlLibrary.AuthState != PhlAuthState.SignedIn || !this.phlLibrary.TryGetBearerToken(out _))
+            {
+                this.pendingScreenshotAfterAuth = true;
+                this.SetPhotoStatus("Signing in with Steam to upload…", 8f);
+                this.phlLibrary.RefreshSession();
+                return;
+            }
+
+            this.BeginScreenshotCaptureAndUpload();
+        }
+
+        private void TickPendingScreenshotAfterAuth()
+        {
+            if (!this.pendingScreenshotAfterAuth || this.phlLibrary == null)
+            {
+                return;
+            }
+
+            if (this.phlLibrary.AuthState == PhlAuthState.Authenticating)
+            {
+                return;
+            }
+
+            if (this.phlLibrary.AuthState == PhlAuthState.SignedIn && this.phlLibrary.TryGetBearerToken(out _))
+            {
+                this.pendingScreenshotAfterAuth = false;
+                this.BeginScreenshotCaptureAndUpload();
+                return;
+            }
+
+            if (this.phlLibrary.AuthState == PhlAuthState.Failed || this.phlLibrary.AuthState == PhlAuthState.SignedOut)
+            {
+                this.pendingScreenshotAfterAuth = false;
+                this.SetPhotoStatus(
+                    string.IsNullOrEmpty(this.phlLibrary.StatusMessage)
+                        ? "Sign-in failed. Open Library → Sign in with Steam."
+                        : this.phlLibrary.StatusMessage,
+                    5f);
+            }
+        }
+
+        private void BeginScreenshotCaptureAndUpload()
+        {
+            if (this.screenshotCaptureInProgress)
+            {
+                return;
+            }
+
+            ReplayModController controller = ReplayModController.Instance;
+            if (controller == null)
+            {
+                this.SetPhotoStatus("Replay mod controller missing.", 3f);
+                return;
+            }
+
+            this.screenshotCaptureInProgress = true;
+            controller.RunCoroutine(this.ScreenshotCaptureRoutine());
+        }
+
+        private IEnumerator ScreenshotCaptureRoutine()
+        {
+            Camera camera = PhlScreenshotCapture.FindActiveReplayCamera();
+            float previousFov = 0f;
+            bool fovOverridden = false;
+            if (camera != null)
+            {
+                previousFov = camera.fieldOfView;
+                camera.fieldOfView = PhlScreenshotCapture.PhotoFieldOfView;
+                fovOverridden = true;
+            }
+
+            ulong? preferredSubject = this.playback != null ? this.playback.CameraTargetClientId : null;
+            List<PhlPhotoPlayerTag> players = PhlScreenshotCapture.CollectPlayersInFrame(
+                camera,
+                preferredSubject,
+                this.activePhotoTeamContext,
+                this.closestPlayerOnlyActive);
+            int replayTick = this.playback != null ? this.playback.CurrentTick : 0;
+
+            // Hide mod + game UI before capture. Camera.Render excludes UI Toolkit,
+            // but status/minimap can still flash; keep the view clean for a couple frames.
+            this.screenshotHidePlaybackUi = true;
+            this.RefreshPlaybackControls();
+            this.HideModOverlaysForScreenshot();
+            this.HideGameUiForScreenshot();
+
+            yield return null;
+            yield return new WaitForEndOfFrame();
+
+            byte[] pngBytes = null;
+            Exception captureError = null;
+            try
+            {
+                pngBytes = PhlScreenshotCapture.CapturePngBytesFromCamera(camera);
+                PhlScreenshotCapture.SaveLocalCopy(this.storage, pngBytes);
+            }
+            catch (Exception exception)
+            {
+                captureError = exception;
+            }
+            finally
+            {
+                if (fovOverridden && camera != null)
+                {
+                    camera.fieldOfView = previousFov;
+                }
+            }
+
+            this.RestoreCaptureHiddenElements();
+            this.screenshotHidePlaybackUi = false;
+            this.RefreshPlaybackControls();
+            this.RefreshStatusIndicator();
+            this.RefreshTimelineIndicator();
+
+            if (captureError != null || pngBytes == null)
+            {
+                this.screenshotCaptureInProgress = false;
+                this.SetPhotoStatus("Capture failed: " + (captureError != null ? captureError.Message : "empty"), 5f);
+                yield break;
+            }
+
+            string subjectLabel = players.Count > 0
+                ? (!string.IsNullOrEmpty(players[0].Username) ? players[0].Username : ("#" + players[0].Number))
+                : null;
+            this.SetPhotoStatus(
+                players.Count > 0
+                    ? ("Uploading… subject " + subjectLabel + (players.Count > 1 ? " +" + (players.Count - 1) : string.Empty))
+                    : "Uploading… (no players tagged)",
+                12f);
+
+            this.phlLibrary.UploadScreenshot(
+                pngBytes,
+                players,
+                replayTick,
+                PhlScreenshotCapture.MaxTagDistanceMeters,
+                this.activePhotoTeamContext != null ? this.activePhotoTeamContext.GameId : null,
+                delegate(PhlPhotoUploadResponse response)
+            {
+                this.screenshotCaptureInProgress = false;
+                if (response != null && response.Ok)
+                {
+                    string url = !string.IsNullOrEmpty(response.Url) ? response.Url : ReplayModConstants.PhlPhotosUrl;
+                    this.SetPhotoStatus(
+                        "Uploaded" + (players.Count > 0 ? " (" + subjectLabel + ")" : string.Empty) + ". Opening Photos…",
+                        4f);
+                    try
+                    {
+                        Application.OpenURL(url);
+                    }
+                    catch (Exception openException)
+                    {
+                        ReplayModLog.Warning("Could not open photos URL: " + openException.Message);
+                    }
+
+                    return;
+                }
+
+                string error = response != null && !string.IsNullOrEmpty(response.Error) ? response.Error : "upload_failed";
+                if (string.Equals(error, "auth_required", StringComparison.OrdinalIgnoreCase) ||
+                    error.IndexOf("401", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    this.SetPhotoStatus("Sign-in required. Signing in with Steam…", 6f);
+                    if (this.phlLibrary != null)
+                    {
+                        this.pendingScreenshotAfterAuth = true;
+                        this.phlLibrary.RefreshSession();
+                    }
+                }
+                else
+                {
+                    this.SetPhotoStatus("Upload failed: " + error + " (saved locally under Photos/)", 6f);
+                }
+            });
+        }
+
+        private void HideModOverlaysForScreenshot()
+        {
+            this.HideForCapture(this.statusLabel);
+            this.HideForCapture(this.timelineLabel);
+            this.HideForCapture(this.playbackPhotoStatusLabel);
+            this.HideForCapture(this.playbackControlsAnchor);
+            this.HideForCapture(this.playbackControlsPanel);
+            this.HideForCapture(this.playbackKeysHelpOverlay);
+            this.HideForCapture(this.updateBadgeButton);
+            this.HideForCapture(this.premiumStatusLabel);
+            this.HideForCapture(this.premiumBadgeButton);
+            this.HideForCapture(this.premiumSignOutButton);
+            this.HideForCapture(this.storageBadgeButton);
+        }
+
+        private void HideGameUiForScreenshot()
+        {
+            UIManager uiManager = PuckRefs.Find<UIManager>();
+            if (uiManager == null)
+            {
+                return;
+            }
+
+            this.HideForCapture(uiManager.GetComponent<UIGameState>() != null ? uiManager.GetComponent<UIGameState>().View : null);
+            this.HideForCapture(uiManager.GetComponent<UIHUD>() != null ? uiManager.GetComponent<UIHUD>().View : null);
+            this.HideForCapture(uiManager.GetComponent<UIScoreboard>() != null ? uiManager.GetComponent<UIScoreboard>().View : null);
+            this.HideForCapture(uiManager.GetComponent<UIChat>() != null ? uiManager.GetComponent<UIChat>().View : null);
+            this.HideForCapture(uiManager.GetComponent<UIMinimap>() != null ? uiManager.GetComponent<UIMinimap>().View : null);
+            this.HideForCapture(uiManager.GetComponent<UIUsernames>() != null ? uiManager.GetComponent<UIUsernames>().View : null);
+            this.HideForCapture(uiManager.GetComponent<UIAnnouncements>() != null ? uiManager.GetComponent<UIAnnouncements>().View : null);
+        }
+
+        private void SetPhotoStatus(string message, float secondsVisible)
+        {
+            this.photoStatusMessage = message ?? string.Empty;
+            this.photoStatusClearRealtime = Time.realtimeSinceStartup + Math.Max(1f, secondsVisible);
+            if (this.playbackPhotoStatusLabel != null)
+            {
+                this.playbackPhotoStatusLabel.text = this.photoStatusMessage;
+                this.playbackPhotoStatusLabel.style.display =
+                    string.IsNullOrEmpty(this.photoStatusMessage) ? DisplayStyle.None : DisplayStyle.Flex;
+            }
+        }
+
+        private void TickPhotoStatusLabel()
+        {
+            if (string.IsNullOrEmpty(this.photoStatusMessage))
+            {
+                return;
+            }
+
+            if (Time.realtimeSinceStartup < this.photoStatusClearRealtime)
+            {
+                return;
+            }
+
+            this.photoStatusMessage = string.Empty;
+            if (this.playbackPhotoStatusLabel != null)
+            {
+                this.playbackPhotoStatusLabel.style.display = DisplayStyle.None;
             }
         }
 
@@ -4054,20 +5738,452 @@ namespace PuckReplayMod
             this.SetCaptureModeActive(!this.captureModeActive);
         }
 
-        private void ResetCaptureModeWhenPlaybackEnds()
+        private void PollScreenshotHotkey()
         {
-            if (!this.captureModeActive || this.playback == null || this.playback.IsPlaybackActive)
+            if (this.settings == null || this.playback == null || !this.playback.IsPlaybackActive)
             {
                 return;
             }
 
-            this.SetCaptureModeActive(false);
+            if (this.isManagerVisible)
+            {
+                return;
+            }
+
+            if (!this.IsKeyPressed(this.settings.ScreenshotHotkey))
+            {
+                return;
+            }
+
+            this.OnPlaybackScreenshotClicked();
+        }
+
+        private void ResetCaptureModeWhenPlaybackEnds()
+        {
+            if (this.playback != null && this.playback.IsPlaybackActive)
+            {
+                return;
+            }
+
+            if (this.captureModeActive)
+            {
+                this.SetCaptureModeActive(false);
+            }
+
+            if (this.closestPlayerOnlyActive)
+            {
+                this.closestPlayerOnlyActive = false;
+                this.closestPlayerVisibility.Restore();
+            }
+
+            if (ReplayPhotoMode.IsActive)
+            {
+                this.SetPhotoModeActive(false);
+            }
+
+            if (this.hideSticksActive)
+            {
+                this.hideSticksActive = false;
+                this.stickVisibility.Restore();
+            }
+
+            if (this.vanillaSticksActive)
+            {
+                this.vanillaSticksActive = false;
+                this.vanillaStickOverride.Restore();
+            }
+
+            this.HidePlaybackPhotoMenu();
+            this.RefreshPlaybackPhotoMenu();
         }
 
         private string GetPlaybackCaptureModeButtonText()
         {
-            string keyText = this.settings != null ? this.settings.CaptureModeHotkey.Format() : "F1";
-            return (this.captureModeActive ? "Show UI" : "Hide UI") + " (" + keyText + ")";
+            return this.captureModeActive ? "Show UI" : "Hide UI";
+        }
+
+        private void TickPhotoModeFieldOfView()
+        {
+            if (!ReplayPhotoMode.IsActive)
+            {
+                return;
+            }
+
+            if (this.playback == null || !this.playback.IsPlaybackActive)
+            {
+                this.SetPhotoModeActive(false);
+                return;
+            }
+
+            // Free-cam and other paths may reset FOV from SettingsManager; re-assert every tick.
+            ReplayPhotoMode.ApplyToActiveCamera();
+        }
+
+        private void TickVanillaStickOverride()
+        {
+            bool shouldUseVanilla = this.vanillaSticksActive &&
+                this.playback != null &&
+                this.playback.IsPlaybackActive;
+            this.vanillaStickOverride.Tick(shouldUseVanilla);
+        }
+
+        private void SetPhotoModeActive(bool isActive)
+        {
+            ReplayPhotoMode.SetActive(isActive);
+            this.RefreshPlaybackPhotoMenu();
+        }
+
+        private VisualElement CreatePlaybackPhotoMenu()
+        {
+            VisualElement menu = new VisualElement
+            {
+                name = "PuckReplayModPhotoMenu"
+            };
+            menu.style.position = Position.Absolute;
+            menu.style.left = 0f;
+            menu.style.top = 0f;
+            menu.style.minWidth = 280f;
+            menu.style.width = StyleKeyword.Auto;
+            menu.style.backgroundColor = new Color(0.18f, 0.18f, 0.18f, 0.96f);
+            menu.style.borderTopWidth = 1f;
+            menu.style.borderBottomWidth = 1f;
+            menu.style.borderLeftWidth = 1f;
+            menu.style.borderRightWidth = 1f;
+            menu.style.borderTopColor = new Color(0.7f, 0.7f, 0.7f, 1f);
+            menu.style.borderBottomColor = new Color(0.7f, 0.7f, 0.7f, 1f);
+            menu.style.borderLeftColor = new Color(0.7f, 0.7f, 0.7f, 1f);
+            menu.style.borderRightColor = new Color(0.7f, 0.7f, 0.7f, 1f);
+            menu.style.paddingTop = 2f;
+            menu.style.paddingBottom = 2f;
+            menu.style.paddingLeft = 0f;
+            menu.style.paddingRight = 0f;
+            menu.style.display = DisplayStyle.None;
+            menu.pickingMode = PickingMode.Position;
+
+            this.playbackPhotoMenuItemPhoto = this.CreatePlaybackPhotoMenuItem(
+                "Enter Photo Mode",
+                "Lock spectator FOV to 35° (in memory only).",
+                delegate { this.SetPhotoModeActive(!ReplayPhotoMode.IsActive); });
+            menu.Add(this.playbackPhotoMenuItemPhoto);
+
+            this.playbackPhotoMenuItemClosest = this.CreatePlaybackPhotoMenuItem(
+                "Show only closest player",
+                "Hide every player except the one closest to the camera.",
+                this.OnPlaybackClosestPlayerClicked);
+            menu.Add(this.playbackPhotoMenuItemClosest);
+
+            this.playbackPhotoMenuItemBodies = this.CreatePlaybackPhotoMenuItem(
+                "Hide Non-Player Assets",
+                "Show only player bodies and sticks (hide rink / world meshes).",
+                this.OnPlaybackBodiesOnlyClicked);
+            menu.Add(this.playbackPhotoMenuItemBodies);
+
+            this.playbackPhotoMenuItemHideSticks = this.CreatePlaybackPhotoMenuItem(
+                "Hide Sticks",
+                "Hide all player sticks.",
+                this.OnPlaybackHideSticksClicked);
+            menu.Add(this.playbackPhotoMenuItemHideSticks);
+
+            this.playbackPhotoMenuItemVanillaSticks = this.CreatePlaybackPhotoMenuItem(
+                "Show Vanilla Stick Textures",
+                "Use base-game stick/tape skins and ignore TRL stick reskins.",
+                this.OnPlaybackVanillaSticksClicked);
+            menu.Add(this.playbackPhotoMenuItemVanillaSticks);
+
+            this.playbackPhotoMenuItemJersey = this.CreatePlaybackPhotoMenuItem(
+                "Swap jerseys (home/away)",
+                "Switch each team between their home and away jersey variants.",
+                this.OnPlaybackJerseySwapClicked);
+            menu.Add(this.playbackPhotoMenuItemJersey);
+
+            return menu;
+        }
+
+        private Button CreatePlaybackPhotoMenuItem(string label, string tooltip, Action onClick)
+        {
+            Button button = new Button(onClick);
+            ReplayUiTools.StripDefaultButtonChrome(button);
+            button.tooltip = tooltip ?? string.Empty;
+            button.style.flexDirection = FlexDirection.Row;
+            button.style.alignItems = Align.Center;
+            button.style.justifyContent = Justify.SpaceBetween;
+            button.style.width = StyleKeyword.Auto;
+            button.style.minWidth = 280f;
+            button.style.height = 28f;
+            button.style.minHeight = 28f;
+            button.style.marginTop = 0f;
+            button.style.marginBottom = 0f;
+            button.style.marginLeft = 0f;
+            button.style.marginRight = 0f;
+            button.style.paddingLeft = 10f;
+            button.style.paddingRight = 10f;
+            button.style.paddingTop = 0f;
+            button.style.paddingBottom = 0f;
+            button.style.borderTopWidth = 0f;
+            button.style.borderBottomWidth = 0f;
+            button.style.borderLeftWidth = 0f;
+            button.style.borderRightWidth = 0f;
+            button.style.borderTopLeftRadius = 0f;
+            button.style.borderTopRightRadius = 0f;
+            button.style.borderBottomLeftRadius = 0f;
+            button.style.borderBottomRightRadius = 0f;
+            button.style.backgroundColor = new Color(0.2f, 0.2f, 0.2f, 0.92f);
+            button.style.color = Color.white;
+            button.style.fontSize = 14f;
+            button.style.alignSelf = Align.Stretch;
+
+            // Own labels so we never fight Unity PopupField's checkmark column.
+            button.text = string.Empty;
+            Label textLabel = new Label(label);
+            textLabel.name = "PuckReplayModPhotoMenuLabel";
+            textLabel.pickingMode = PickingMode.Ignore;
+            textLabel.style.flexGrow = 1f;
+            textLabel.style.color = Color.white;
+            textLabel.style.fontSize = 14f;
+            textLabel.style.unityTextAlign = TextAnchor.MiddleLeft;
+            button.Add(textLabel);
+
+            Label check = new Label(string.Empty);
+            check.name = "PuckReplayModPhotoMenuCheck";
+            check.pickingMode = PickingMode.Ignore;
+            check.style.color = Color.white;
+            check.style.fontSize = 14f;
+            check.style.marginLeft = 12f;
+            check.style.minWidth = 14f;
+            check.style.unityTextAlign = TextAnchor.MiddleRight;
+            button.Add(check);
+
+            button.RegisterCallback<MouseEnterEvent>(delegate
+            {
+                bool active = button.userData is bool && (bool)button.userData;
+                if (active)
+                {
+                    return;
+                }
+
+                button.style.backgroundColor = Color.white;
+                textLabel.style.color = Color.black;
+                check.style.color = Color.black;
+            });
+            button.RegisterCallback<MouseLeaveEvent>(delegate
+            {
+                bool active = button.userData is bool && (bool)button.userData;
+                button.style.backgroundColor = active
+                    ? Color.white
+                    : new Color(0.2f, 0.2f, 0.2f, 0.92f);
+                Color fg = active ? Color.black : Color.white;
+                textLabel.style.color = fg;
+                check.style.color = fg;
+            });
+
+            return button;
+        }
+
+        private void TogglePlaybackPhotoMenu()
+        {
+            if (this.playbackPhotoMenuOpen)
+            {
+                this.HidePlaybackPhotoMenu();
+            }
+            else
+            {
+                this.ShowPlaybackPhotoMenu();
+            }
+        }
+
+        private void ShowPlaybackPhotoMenu()
+        {
+            if (this.playbackPhotoMenu == null || this.playbackPhotoModeButton == null || this.root == null)
+            {
+                return;
+            }
+
+            this.playbackPhotoMenuOpen = true;
+            this.SetPlaybackUiMouseRequired(true);
+            this.playbackPhotoMenu.style.display = DisplayStyle.Flex;
+            this.RefreshPlaybackPhotoMenu();
+            this.PositionPlaybackPhotoMenu();
+            this.playbackPhotoMenu.BringToFront();
+            this.HookPlaybackPhotoMenuOutsideClose();
+            this.playbackPhotoMenu.schedule.Execute(this.PositionPlaybackPhotoMenu).ExecuteLater(1L);
+            this.playbackPhotoMenu.schedule.Execute(this.PositionPlaybackPhotoMenu).ExecuteLater(16L);
+        }
+
+        private void PositionPlaybackPhotoMenu()
+        {
+            if (this.playbackPhotoMenu == null || this.playbackPhotoModeButton == null || this.root == null)
+            {
+                return;
+            }
+
+            if (this.playbackPhotoMenu.style.display == DisplayStyle.None)
+            {
+                return;
+            }
+
+            Rect rootBounds = this.root.worldBound;
+            Rect buttonBounds = this.playbackPhotoModeButton.worldBound;
+
+            float menuHeight = this.playbackPhotoMenu.layout.height;
+            if (menuHeight < 1f)
+            {
+                menuHeight = 6f * 28f + 4f;
+            }
+
+            float menuWidth = this.playbackPhotoMenu.layout.width;
+            if (menuWidth < 1f)
+            {
+                menuWidth = 280f;
+            }
+
+            // Sit directly above the Photo chip (not the scrubber panel), tight like speed's popover.
+            float left = buttonBounds.xMin - rootBounds.xMin;
+            float top = buttonBounds.yMin - rootBounds.yMin - menuHeight - 2f;
+            float maxLeft = Mathf.Max(4f, rootBounds.width - menuWidth - 4f);
+            this.playbackPhotoMenu.style.left = Mathf.Clamp(left, 4f, maxLeft);
+            this.playbackPhotoMenu.style.top = Mathf.Max(4f, top);
+            this.playbackPhotoMenu.BringToFront();
+        }
+
+        private void HookPlaybackPhotoMenuOutsideClose()
+        {
+            if (this.playbackPhotoMenuOutsideHooked || this.root == null)
+            {
+                return;
+            }
+
+            this.root.RegisterCallback<PointerDownEvent>(this.OnPlaybackPhotoMenuOutsidePointerDown, TrickleDown.TrickleDown);
+            this.playbackPhotoMenuOutsideHooked = true;
+        }
+
+        private void UnhookPlaybackPhotoMenuOutsideClose()
+        {
+            if (!this.playbackPhotoMenuOutsideHooked || this.root == null)
+            {
+                this.playbackPhotoMenuOutsideHooked = false;
+                return;
+            }
+
+            this.root.UnregisterCallback<PointerDownEvent>(this.OnPlaybackPhotoMenuOutsidePointerDown, TrickleDown.TrickleDown);
+            this.playbackPhotoMenuOutsideHooked = false;
+        }
+
+        private void OnPlaybackPhotoMenuOutsidePointerDown(PointerDownEvent evt)
+        {
+            if (!this.playbackPhotoMenuOpen)
+            {
+                return;
+            }
+
+            VisualElement target = evt.target as VisualElement;
+            if (target == null)
+            {
+                return;
+            }
+
+            if (this.playbackPhotoMenu != null && (this.playbackPhotoMenu == target || this.playbackPhotoMenu.Contains(target)))
+            {
+                return;
+            }
+
+            if (this.playbackPhotoModeButton != null &&
+                (this.playbackPhotoModeButton == target || this.playbackPhotoModeButton.Contains(target)))
+            {
+                return;
+            }
+
+            this.HidePlaybackPhotoMenu();
+        }
+
+        private void HidePlaybackPhotoMenu()
+        {
+            this.playbackPhotoMenuOpen = false;
+            this.UnhookPlaybackPhotoMenuOutsideClose();
+            if (this.playbackPhotoMenu != null)
+            {
+                this.playbackPhotoMenu.style.display = DisplayStyle.None;
+            }
+
+            this.RefreshPlaybackPhotoMenu();
+        }
+
+        private void RefreshPlaybackPhotoMenu()
+        {
+            bool anyActive = ReplayPhotoMode.IsActive ||
+                this.closestPlayerOnlyActive ||
+                this.hideSticksActive ||
+                this.vanillaSticksActive ||
+                (this.settings != null && this.settings.CaptureModeBodiesAndSticksOnly) ||
+                (this.phlJerseys != null && this.phlJerseys.Swapped);
+
+            if (this.playbackPhotoModeButton != null)
+            {
+                bool highlight = anyActive || this.playbackPhotoMenuOpen;
+                this.playbackPhotoModeButton.style.backgroundColor = highlight
+                    ? new StyleColor(Color.white)
+                    : new StyleColor(ReplayUiTools.ControlColor);
+                this.playbackPhotoModeButton.style.color = highlight ? Color.black : Color.white;
+                this.playbackPhotoModeButton.tooltip = this.playbackPhotoMenuOpen
+                    ? "Photo tools open — click outside or Hide UI to close."
+                    : "Photo tools: FOV, visibility, sticks, and jersey swaps.";
+            }
+
+            this.StylePlaybackPhotoMenuItem(this.playbackPhotoMenuItemPhoto, "Enter Photo Mode", ReplayPhotoMode.IsActive, true);
+            this.StylePlaybackPhotoMenuItem(this.playbackPhotoMenuItemClosest, "Show only closest player", this.closestPlayerOnlyActive, true);
+            this.StylePlaybackPhotoMenuItem(
+                this.playbackPhotoMenuItemBodies,
+                "Hide Non-Player Assets",
+                this.settings != null && this.settings.CaptureModeBodiesAndSticksOnly,
+                true);
+            this.StylePlaybackPhotoMenuItem(this.playbackPhotoMenuItemHideSticks, "Hide Sticks", this.hideSticksActive, true);
+            this.StylePlaybackPhotoMenuItem(this.playbackPhotoMenuItemVanillaSticks, "Show Vanilla Stick Textures", this.vanillaSticksActive, true);
+
+            bool canSwap = this.phlJerseys != null && this.phlJerseys.CanSwap;
+            bool swapped = this.phlJerseys != null && this.phlJerseys.Swapped;
+            this.StylePlaybackPhotoMenuItem(this.playbackPhotoMenuItemJersey, "Swap jerseys (home/away)", swapped, canSwap);
+            if (this.playbackPhotoMenuItemJersey != null)
+            {
+                this.playbackPhotoMenuItemJersey.tooltip = !canSwap
+                    ? "PHL team jerseys unavailable for this replay."
+                    : (swapped
+                        ? "Showing each team's other jersey variant. Click to restore defaults."
+                        : "Switch each team between their home and away jersey variants.");
+            }
+
+            if (this.playbackPhotoMenuOpen)
+            {
+                this.PositionPlaybackPhotoMenu();
+            }
+        }
+
+        private void StylePlaybackPhotoMenuItem(Button button, string label, bool active, bool enabled)
+        {
+            if (button == null)
+            {
+                return;
+            }
+
+            button.SetEnabled(enabled);
+            button.style.opacity = enabled ? 1f : 0.4f;
+            button.userData = active;
+            button.style.backgroundColor = active
+                ? Color.white
+                : new Color(0.2f, 0.2f, 0.2f, 0.92f);
+
+            Color fg = active ? Color.black : Color.white;
+            Label textLabel = button.Q<Label>("PuckReplayModPhotoMenuLabel");
+            if (textLabel != null)
+            {
+                textLabel.text = label;
+                textLabel.style.color = fg;
+            }
+
+            Label check = button.Q<Label>("PuckReplayModPhotoMenuCheck");
+            if (check != null)
+            {
+                check.text = active ? "✓" : string.Empty;
+                check.style.color = fg;
+            }
         }
 
         internal void SetCaptureModeActive(bool isActive)
@@ -4078,15 +6194,15 @@ namespace PuckReplayMod
             }
 
             this.captureModeActive = isActive;
-            if (this.captureModeActive && this.settings != null && this.settings.CaptureModeHidePlaybackControls)
+            if (this.captureModeActive)
             {
-                this.playbackUiInputActive = false;
-                this.SetPlaybackUiMouseRequired(false);
+                this.HidePlaybackPhotoMenu();
             }
 
             if (!this.captureModeActive)
             {
                 this.RestoreCaptureHiddenElements();
+                this.captureWorldVisibility.Restore();
             }
 
             this.RefreshStatusIndicator();
@@ -4098,10 +6214,13 @@ namespace PuckReplayMod
         internal void RefreshCaptureModeVisibility()
         {
             this.RestoreCaptureHiddenElements();
+            this.captureWorldVisibility.Restore();
             this.RefreshStatusIndicator();
             this.RefreshTimelineIndicator();
             this.RefreshPlaybackControls();
+            this.RefreshPlaybackPhotoMenu();
             this.ApplyCaptureModeVisibility();
+            this.TickCaptureWorldVisibility();
         }
 
         private bool IsCaptureModeApplicable()
@@ -4119,15 +6238,103 @@ namespace PuckReplayMod
             return this.IsCaptureModeApplicable() && this.settings != null && this.settings.CaptureModeHideReplayOverlays;
         }
 
+        private void TickCaptureWorldVisibility()
+        {
+            bool shouldHideWorld = this.playback != null &&
+                this.playback.IsPlaybackActive &&
+                !this.isManagerVisible &&
+                this.settings != null &&
+                this.settings.CaptureModeBodiesAndSticksOnly;
+            bool keepPuck = this.settings == null || this.settings.CaptureModeKeepPuckVisible;
+            this.captureWorldVisibility.Tick(shouldHideWorld, keepPuck);
+        }
+
+        private void TickClosestPlayerVisibility()
+        {
+            bool shouldFocus = this.closestPlayerOnlyActive &&
+                this.playback != null &&
+                this.playback.IsPlaybackActive &&
+                !this.isManagerVisible;
+            this.closestPlayerVisibility.Tick(shouldFocus);
+        }
+
+        private void TickHideSticksVisibility()
+        {
+            bool shouldHide = this.hideSticksActive &&
+                this.playback != null &&
+                this.playback.IsPlaybackActive;
+            this.stickVisibility.Tick(shouldHide);
+        }
+
+        private void OnPlaybackBodiesOnlyClicked()
+        {
+            if (this.settings == null)
+            {
+                return;
+            }
+
+            this.settings.CaptureModeBodiesAndSticksOnly = !this.settings.CaptureModeBodiesAndSticksOnly;
+            this.SaveSettings();
+            this.RefreshPlaybackPhotoMenu();
+            this.TickCaptureWorldVisibility();
+        }
+
+        private void OnPlaybackClosestPlayerClicked()
+        {
+            this.closestPlayerOnlyActive = !this.closestPlayerOnlyActive;
+            this.RefreshPlaybackPhotoMenu();
+            this.TickClosestPlayerVisibility();
+        }
+
+        private void OnPlaybackHideSticksClicked()
+        {
+            this.hideSticksActive = !this.hideSticksActive;
+            this.RefreshPlaybackPhotoMenu();
+            this.TickHideSticksVisibility();
+        }
+
+        private void OnPlaybackVanillaSticksClicked()
+        {
+            this.vanillaSticksActive = !this.vanillaSticksActive;
+            this.vanillaStickOverride.SetActive(
+                this.vanillaSticksActive && this.playback != null && this.playback.IsPlaybackActive);
+            this.RefreshPlaybackPhotoMenu();
+        }
+
+        private void OnPlaybackJerseySwapClicked()
+        {
+            if (this.phlJerseys == null || !this.phlJerseys.CanSwap)
+            {
+                return;
+            }
+
+            this.phlJerseys.ToggleHomeAwaySwap();
+            if (this.playback != null)
+            {
+                this.playback.RequestReskinRefresh();
+            }
+
+            // Jersey/TRL refresh re-enables body meshes; re-assert closest-player / stick hides.
+            this.closestPlayerVisibility.RefreshIfApplied();
+            this.TickHideSticksVisibility();
+            if (this.vanillaSticksActive)
+            {
+                this.vanillaStickOverride.SetActive(true);
+            }
+
+            this.RefreshPlaybackPhotoMenu();
+        }
+
         private void ApplyCaptureModeVisibility()
         {
             if (!this.IsCaptureModeApplicable() || this.settings == null)
             {
                 this.RestoreCaptureHiddenElements();
+                this.captureWorldVisibility.Restore();
                 return;
             }
 
-            UIManager uiManager = MonoBehaviourSingleton<UIManager>.Instance;
+            UIManager uiManager = PuckRefs.Find<UIManager>();
             if (uiManager == null)
             {
                 return;
@@ -4135,26 +6342,28 @@ namespace PuckReplayMod
 
             if (this.settings.CaptureModeHideGameHud)
             {
-                this.HideForCapture(uiManager.GameState != null ? uiManager.GameState.View : null);
-                this.HideForCapture(uiManager.Hud != null ? uiManager.Hud.View : null);
-                this.HideForCapture(uiManager.Scoreboard != null ? uiManager.Scoreboard.View : null);
+                this.HideForCapture(uiManager.GetComponent<UIGameState>() != null ? uiManager.GetComponent<UIGameState>().View : null);
+                this.HideForCapture(uiManager.GetComponent<UIHUD>() != null ? uiManager.GetComponent<UIHUD>().View : null);
+                this.HideForCapture(uiManager.GetComponent<UIScoreboard>() != null ? uiManager.GetComponent<UIScoreboard>().View : null);
             }
 
             if (this.settings.CaptureModeHideChat)
             {
-                this.HideForCapture(uiManager.Chat != null ? uiManager.Chat.View : null);
+                this.HideForCapture(uiManager.GetComponent<UIChat>() != null ? uiManager.GetComponent<UIChat>().View : null);
             }
 
             if (this.settings.CaptureModeHideMinimap)
             {
-                this.HideForCapture(uiManager.Minimap != null ? uiManager.Minimap.View : null);
+                this.HideForCapture(uiManager.GetComponent<UIMinimap>() != null ? uiManager.GetComponent<UIMinimap>().View : null);
             }
 
             if (this.settings.CaptureModeHidePlayerNames)
             {
-                this.HideForCapture(uiManager.Usernames != null ? uiManager.Usernames.View : null);
-                this.HideForCapture(uiManager.Announcements != null ? uiManager.Announcements.View : null);
+                this.HideForCapture(uiManager.GetComponent<UIUsernames>() != null ? uiManager.GetComponent<UIUsernames>().View : null);
+                this.HideForCapture(uiManager.GetComponent<UIAnnouncements>() != null ? uiManager.GetComponent<UIAnnouncements>().View : null);
             }
+
+            this.TickCaptureWorldVisibility();
         }
 
         private void HideForCapture(VisualElement element)
@@ -4192,18 +6401,33 @@ namespace PuckReplayMod
 
         private void SetPlaybackUiMouseRequired(bool isRequired)
         {
-            if (this.playbackUiMouseRequiredApplied == isRequired)
+            if (isRequired)
+            {
+                // Spectator camera startup can hide the cursor after our first apply; keep re-asserting
+                // every frame while playback UI mode is active so RMB+drag look works by default.
+                try
+                {
+                    PuckRefs.SetMouseRequired(true);
+                    UnityEngine.Cursor.visible = true;
+                    UnityEngine.Cursor.lockState = CursorLockMode.None;
+                }
+                catch (Exception)
+                {
+                }
+
+                this.playbackUiMouseRequiredApplied = true;
+                return;
+            }
+
+            if (!this.playbackUiMouseRequiredApplied)
             {
                 return;
             }
 
-            this.playbackUiMouseRequiredApplied = isRequired;
+            this.playbackUiMouseRequiredApplied = false;
             try
             {
-                GlobalStateManager.SetUIState(new Dictionary<string, object>
-                {
-                    { "isMouseRequired", isRequired }
-                });
+                PuckRefs.SetMouseRequired(false);
             }
             catch (Exception)
             {
@@ -4286,8 +6510,8 @@ namespace PuckReplayMod
 
         private void SyncMainMenuVisibilityFromUi()
         {
-            UIManager uiManager = MonoBehaviourSingleton<UIManager>.Instance;
-            this.isMainMenuVisible = uiManager == null || uiManager.MainMenu == null || uiManager.MainMenu.IsVisible;
+            UIManager uiManager = PuckRefs.Find<UIManager>();
+            this.isMainMenuVisible = uiManager == null || uiManager.GetComponent<UIMainMenu>() == null || uiManager.GetComponent<UIMainMenu>().IsVisible;
         }
 
         private string FormatPlaybackTime(int tick)

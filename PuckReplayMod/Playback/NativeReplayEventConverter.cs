@@ -43,6 +43,15 @@ namespace PuckReplayMod
             return this.ConvertInternal(session);
         }
 
+        /// <summary>
+        /// Rebuild spawn-tracking state from a session without using the returned event map.
+        /// Used when events were converted on another thread/instance.
+        /// </summary>
+        public void HydrateStateFromSession(ReplaySessionData session)
+        {
+            this.Convert(session);
+        }
+
         private SortedList<int, List<ValueTuple<string, object>>> ConvertInternal(ReplaySessionData session)
         {
             SortedList<int, List<ValueTuple<string, object>>> eventMap = new SortedList<int, List<ValueTuple<string, object>>>();
@@ -403,7 +412,7 @@ namespace PuckReplayMod
                 SteamId = ToFixedString(player.SteamId),
                 Username = ToFixedString(player.Username),
                 Number = player.Number,
-                PatreonLevel = player.PatreonLevel,
+                SupporterLevel = player.PatreonLevel,
                 AdminLevel = player.AdminLevel,
                 IsMuted = player.IsMuted
             });

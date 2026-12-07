@@ -8,7 +8,7 @@ namespace PuckReplayMod
 {
     public class ReplayPlaybackService
     {
-        private const int InitialPlaybackLoadSeconds = 120;
+        private const int InitialPlaybackLoadSeconds = 30;
 
         private readonly ReplayModSettings settings;
         private readonly ReplayFileReader reader;
@@ -16,9 +16,11 @@ namespace PuckReplayMod
         private readonly NativeReplayPlaybackService nativePlayback;
 
         private ReplaySessionData session;
-        private Task<ReplaySessionData> pendingLoadTask;
+        private ReplayPlaybackLoadResult pendingLoadResult;
+        private Task<ReplayPlaybackLoadResult> pendingLoadTask;
         private Exception pendingLoadException;
         private string currentFilePath;
+        private string ephemeralDeletePath;
         private bool isPreparingNativePlayback;
         private bool startedLocalSessionForPlayback;
         private bool localSessionHasStarted;
@@ -89,6 +91,11 @@ namespace PuckReplayMod
             get { return this.currentFilePath; }
         }
 
+        public ReplaySessionData CurrentSession
+        {
+            get { return this.session; }
+        }
+
         public ReplayPlaybackCameraMode CameraMode
         {
             get { return this.nativePlayback.CameraMode; }
@@ -106,12 +113,30 @@ namespace PuckReplayMod
 
         public void Play(string filePath)
         {
+            this.Play(filePath, false);
+        }
+
+        public void Play(string filePath, bool deleteAfterPlayback)
+        {
             this.Close();
             this.currentFilePath = filePath;
+            this.ephemeralDeletePath = deleteAfterPlayback ? filePath : null;
             this.pendingLoadException = null;
+            this.pendingLoadResult = null;
             this.pendingLoadTask = Task.Run(delegate
             {
-                return this.reader.LoadForPlaybackStart(filePath, InitialPlaybackLoadSeconds);
+                ReplaySessionData loaded = this.reader.LoadForPlaybackStart(filePath, InitialPlaybackLoadSeconds);
+                NativeReplayEventConverter converter = new NativeReplayEventConverter();
+                SortedList<int, List<ValueTuple<string, object>>> eventMap = converter.Convert(loaded);
+                ReplayChunkedFileIndex index;
+                this.reader.TryReadChunkedIndex(filePath, out index);
+                return new ReplayPlaybackLoadResult
+                {
+                    Session = loaded,
+                    EventMap = eventMap,
+                    ChunkedIndex = index,
+                    Converter = converter
+                };
             });
             this.recorder.SetRecordingSuppressed(true, "replay playback");
 
@@ -140,6 +165,7 @@ namespace PuckReplayMod
             catch
             {
                 this.recorder.SetRecordingSuppressed(false, "replay playback failed");
+                this.DeleteEphemeralReplayIfNeeded();
                 throw;
             }
         }
@@ -259,6 +285,11 @@ namespace PuckReplayMod
             this.SeekRelativeTicks(deltaTicks);
         }
 
+        public void RequestReskinRefresh()
+        {
+            this.nativePlayback.RequestReskinRefresh();
+        }
+
         public void Close()
         {
             this.IsPlaying = false;
@@ -276,8 +307,34 @@ namespace PuckReplayMod
             this.nextSpectatorEnforceRealtime = 0f;
             this.currentFilePath = null;
             this.session = null;
+            this.pendingLoadResult = null;
             this.pendingLoadTask = null;
             this.pendingLoadException = null;
+            this.DeleteEphemeralReplayIfNeeded();
+        }
+
+        private void DeleteEphemeralReplayIfNeeded()
+        {
+            string path = this.ephemeralDeletePath;
+            this.ephemeralDeletePath = null;
+            if (string.IsNullOrEmpty(path))
+            {
+                return;
+            }
+
+            try
+            {
+                ReplayModController instance = ReplayModController.Instance;
+                if (instance != null && instance.Storage != null)
+                {
+                    instance.Storage.DeleteManagedReplayFile(path);
+                    ReplayModLog.Info("Deleted ephemeral PHL replay: " + path);
+                }
+            }
+            catch (Exception exception)
+            {
+                ReplayModLog.Warning("Failed to delete ephemeral PHL replay: " + exception.Message);
+            }
         }
 
         private bool StartNativePlayback()
@@ -287,11 +344,17 @@ namespace PuckReplayMod
                 return false;
             }
 
-            if (!this.nativePlayback.TryPlay(this.session, this.currentFilePath))
+            if (!this.nativePlayback.TryPlay(
+                this.session,
+                this.currentFilePath,
+                this.pendingLoadResult != null ? this.pendingLoadResult.EventMap : null,
+                this.pendingLoadResult != null ? this.pendingLoadResult.ChunkedIndex : null,
+                this.pendingLoadResult != null ? this.pendingLoadResult.Converter : null))
             {
                 return false;
             }
 
+            this.pendingLoadResult = null;
             this.IsPlaying = true;
             this.EnforceSpectatorMode();
             ReplayModLog.Info("Playing replay with native Puck replay actors: " + this.currentFilePath);
@@ -324,8 +387,15 @@ namespace PuckReplayMod
                 return false;
             }
 
-            this.session = this.pendingLoadTask.Result;
+            this.pendingLoadResult = this.pendingLoadTask.Result;
+            this.session = this.pendingLoadResult != null ? this.pendingLoadResult.Session : null;
             this.pendingLoadTask = null;
+            if (this.session == null)
+            {
+                this.pendingLoadException = new InvalidOperationException("Replay load returned an empty session.");
+                return false;
+            }
+
             ReplayModLog.Info("Replay file loaded: " + this.currentFilePath);
             return true;
         }
@@ -343,7 +413,7 @@ namespace PuckReplayMod
                 return false;
             }
 
-            if (global::SceneManager.IsSceneLoadInProgress || !global::SceneManager.IsInitialSceneLoaded)
+            if (!activeScene.isLoaded)
             {
                 return false;
             }

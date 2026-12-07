@@ -46,6 +46,20 @@ namespace PuckReplayMod
             UnityEngine.Object.DontDestroyOnLoad(gameObject);
         }
 
+        /// <summary>
+        /// Synchronous client/server teardown used by plugin OnDisable before Harmony unpatch.
+        /// Prefer this over deferred Destroy so injected UI and playback stop immediately.
+        /// </summary>
+        public static void ShutdownAndDestroy()
+        {
+            if (Instance != null)
+            {
+                Instance.Shutdown();
+            }
+
+            DestroyInstance();
+        }
+
         public static void DestroyInstance()
         {
             if (Instance == null)
@@ -53,8 +67,105 @@ namespace PuckReplayMod
                 return;
             }
 
-            UnityEngine.Object.Destroy(Instance.gameObject);
+            ReplayModController controller = Instance;
             Instance = null;
+            if (controller != null && controller.gameObject != null)
+            {
+                UnityEngine.Object.DestroyImmediate(controller.gameObject);
+            }
+        }
+
+        /// <summary>
+        /// Stop recording/playback, restore capture visibility, dispose UI/services.
+        /// Safe to call more than once.
+        /// </summary>
+        public void Shutdown()
+        {
+            if (this.clientEventsRegistered)
+            {
+                LegacyEvents.Remove("Event_OnClientStarted", this.Event_OnClientStarted);
+                LegacyEvents.Remove("Event_OnClientStopped", this.Event_OnClientStopped);
+                this.clientEventsRegistered = false;
+            }
+
+            if (this.Playback != null)
+            {
+                try
+                {
+                    this.Playback.Close();
+                }
+                catch (Exception exception)
+                {
+                    ReplayModLog.Warning("Playback close failed during shutdown: " + exception.Message);
+                }
+            }
+
+            try
+            {
+                ReplayGameStatePlaybackService.RemoveAllReplayPlayersFromScoreboard();
+                ReplayGameStatePlaybackService.RemoveAllReplayObjectsFromMinimap();
+                ReplayGameStatePlaybackService.RemoveAllReplayObjectsFromPlayerUsernames();
+            }
+            catch
+            {
+            }
+
+            if (this.Ui != null)
+            {
+                try
+                {
+                    this.Ui.Dispose();
+                }
+                catch (Exception exception)
+                {
+                    ReplayModLog.Warning("UI dispose failed during shutdown: " + exception.Message);
+                }
+
+                this.Ui = null;
+            }
+
+            if (this.Recorder != null)
+            {
+                try
+                {
+                    this.Recorder.Dispose();
+                }
+                catch (Exception exception)
+                {
+                    ReplayModLog.Warning("Recorder dispose failed during shutdown: " + exception.Message);
+                }
+
+                this.Recorder = null;
+            }
+
+            this.Playback = null;
+
+            if (this.ServerRuntime != null)
+            {
+                try
+                {
+                    this.ServerRuntime.Dispose();
+                }
+                catch (Exception exception)
+                {
+                    ReplayModLog.Warning("Server runtime dispose failed during shutdown: " + exception.Message);
+                }
+
+                this.ServerRuntime = null;
+            }
+
+            this.Reader = null;
+
+            if (this.Settings != null)
+            {
+                try
+                {
+                    this.Settings.Save();
+                }
+                catch
+                {
+                }
+            }
         }
 
         private void Awake()
@@ -90,8 +201,8 @@ namespace PuckReplayMod
             this.Playback = new ReplayPlaybackService(this.Settings, this.Reader, this.Recorder);
             this.Ui = new ReplayModUiService(this.Settings, this.Recorder, this.Storage, this.Reader, this.Playback);
             this.Ui.Initialize();
-            EventManager.AddEventListener("Event_OnClientStarted", this.Event_OnClientStarted);
-            EventManager.AddEventListener("Event_OnClientStopped", this.Event_OnClientStopped);
+            LegacyEvents.Add("Event_OnClientStarted", this.Event_OnClientStarted);
+            LegacyEvents.Add("Event_OnClientStopped", this.Event_OnClientStopped);
             this.clientEventsRegistered = true;
             ReplayModLog.Info("Client runtime initialized.");
         }
@@ -222,43 +333,8 @@ namespace PuckReplayMod
 
         private void OnDestroy()
         {
-            if (this.clientEventsRegistered)
-            {
-                EventManager.RemoveEventListener("Event_OnClientStarted", this.Event_OnClientStarted);
-                EventManager.RemoveEventListener("Event_OnClientStopped", this.Event_OnClientStopped);
-                this.clientEventsRegistered = false;
-            }
-
-            if (this.ServerRuntime != null)
-            {
-                this.ServerRuntime.Dispose();
-                this.ServerRuntime = null;
-            }
-
-            if (this.Ui != null)
-            {
-                this.Ui.Dispose();
-                this.Ui = null;
-            }
-
-            if (this.Recorder != null)
-            {
-                this.Recorder.Dispose();
-                this.Recorder = null;
-            }
-
-            if (this.Playback != null)
-            {
-                this.Playback.Close();
-                this.Playback = null;
-            }
-
-            this.Reader = null;
-
-            if (this.Settings != null)
-            {
-                this.Settings.Save();
-            }
+            // Shutdown may already have run from plugin OnDisable; keep this idempotent.
+            this.Shutdown();
 
             if (Instance == this)
             {
@@ -288,6 +364,16 @@ namespace PuckReplayMod
             {
                 this.Ui.AttachPauseMenuButton(root);
             }
+        }
+
+        public Coroutine RunCoroutine(System.Collections.IEnumerator routine)
+        {
+            if (routine == null)
+            {
+                return null;
+            }
+
+            return this.StartCoroutine(routine);
         }
 
         private void Event_OnClientStopped(System.Collections.Generic.Dictionary<string, object> message)

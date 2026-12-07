@@ -12,7 +12,7 @@ namespace PuckReplayMod
         private static int tickRate = 30;
         private static bool interpolateSlowPlayback = true;
 
-        public static ReplayPlayer ControlledPlayer { get; private set; }
+        public static ReplayPlayback ControlledPlayer { get; private set; }
 
         public static bool IsPaused { get; private set; }
 
@@ -20,7 +20,7 @@ namespace PuckReplayMod
 
         public static int LastAppliedTick { get; private set; }
 
-        public static void Attach(ReplayPlayer replayPlayer, Puck1235ReplayAdapter replayAdapter, int recordingTickRate, bool enableSlowPlaybackInterpolation)
+        public static void Attach(ReplayPlayback replayPlayer, Puck1235ReplayAdapter replayAdapter, int recordingTickRate, bool enableSlowPlaybackInterpolation)
         {
             ControlledPlayer = replayPlayer;
             adapter = replayAdapter;
@@ -31,7 +31,7 @@ namespace PuckReplayMod
             LastAppliedTick = replayAdapter != null ? replayAdapter.GetTick(replayPlayer) : 0;
             tickAccumulator = 0f;
 
-            PhysicsManager physicsManager = MonoBehaviourSingleton<PhysicsManager>.Instance;
+            PhysicsManager physicsManager = PuckRefs.Find<PhysicsManager>();
             int physicsTickRate = physicsManager != null ? physicsManager.TickRate : 0;
             ReplayModLog.Info(
                 "Replay pose cadence bridge active: recording=" + tickRate +
@@ -39,7 +39,7 @@ namespace PuckReplayMod
                 " Hz, slowInterpolation=" + interpolateSlowPlayback + ".");
         }
 
-        public static void Detach(ReplayPlayer replayPlayer)
+        public static void Detach(ReplayPlayback replayPlayer)
         {
             if (ControlledPlayer != replayPlayer)
             {
@@ -70,7 +70,7 @@ namespace PuckReplayMod
             PlaybackSpeed = Mathf.Clamp(speed, 0.1f, 5f);
         }
 
-        public static bool TryUpdateControlledReplay(ReplayPlayer replayPlayer, float deltaTime)
+        public static bool TryUpdateControlledReplay(ReplayPlayback replayPlayer, float deltaTime)
         {
             if (ControlledPlayer != replayPlayer)
             {
@@ -133,7 +133,7 @@ namespace PuckReplayMod
             return true;
         }
 
-        public static void SetVisibleTick(ReplayPlayer replayPlayer, int tick)
+        public static void SetVisibleTick(ReplayPlayback replayPlayer, int tick)
         {
             if (ControlledPlayer != replayPlayer || replayPlayer == null || adapter == null)
             {
@@ -145,12 +145,12 @@ namespace PuckReplayMod
             tickAccumulator = 0f;
         }
 
-        public static void RunImmediateThrough(ReplayPlayer replayPlayer, int targetTick)
+        public static void RunImmediateThrough(ReplayPlayback replayPlayer, int targetTick)
         {
             RunImmediateThrough(replayPlayer, targetTick, MaxTicksPerFrame);
         }
 
-        public static void RunImmediateThrough(ReplayPlayer replayPlayer, int targetTick, int maxTicks)
+        public static void RunImmediateThrough(ReplayPlayback replayPlayer, int targetTick, int maxTicks)
         {
             if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsServer || replayPlayer == null || !replayPlayer.IsReplaying || adapter == null)
             {
@@ -182,7 +182,7 @@ namespace PuckReplayMod
             tickAccumulator = 0f;
         }
 
-        public static int GetVisibleTick(ReplayPlayer replayPlayer)
+        public static int GetVisibleTick(ReplayPlayback replayPlayer)
         {
             if (ControlledPlayer == replayPlayer)
             {
@@ -192,7 +192,7 @@ namespace PuckReplayMod
             return replayPlayer != null && adapter != null ? adapter.GetTick(replayPlayer) : 0;
         }
 
-        public static float GetInterpolationFraction(ReplayPlayer replayPlayer)
+        public static float GetInterpolationFraction(ReplayPlayback replayPlayer)
         {
             if (ControlledPlayer != replayPlayer || replayPlayer == null || IsPaused)
             {
@@ -202,7 +202,7 @@ namespace PuckReplayMod
             return Mathf.Clamp01(tickAccumulator);
         }
 
-        private static void PauseAtEnd(ReplayPlayer replayPlayer, int maxTick)
+        private static void PauseAtEnd(ReplayPlayback replayPlayer, int maxTick)
         {
             LastAppliedTick = Math.Max(0, maxTick);
             if (adapter != null)
@@ -214,7 +214,7 @@ namespace PuckReplayMod
             tickAccumulator = 0f;
         }
 
-        private static void DriveCurrentPhysicsPose(ReplayPlayer replayPlayer)
+        private static void DriveCurrentPhysicsPose(ReplayPlayback replayPlayer)
         {
             if (adapter == null || replayPlayer == null)
             {

@@ -190,7 +190,7 @@ namespace PuckReplayMod
         {
             for (int i = 0; i < names.Length; i++)
             {
-                string value = global::Utils.GetCommandLineArgument(names[i], null);
+                string value = CommandLineUtils.GetCommandLineArgument(names[i], null);
                 if (!string.IsNullOrEmpty(value))
                 {
                     return value;

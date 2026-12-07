@@ -235,9 +235,8 @@ namespace PuckReplayMod
             switch (keyCode)
             {
                 case KeyCode.LeftAlt:
-                    return "Left Alt";
                 case KeyCode.RightAlt:
-                    return "Right Alt";
+                    return "Alt";
                 case KeyCode.LeftControl:
                     return "Left Ctrl";
                 case KeyCode.RightControl:
@@ -248,6 +247,9 @@ namespace PuckReplayMod
                     return "Right Shift";
                 case KeyCode.Return:
                     return "Enter";
+                case KeyCode.Print:
+                case KeyCode.SysReq:
+                    return "Print Screen";
                 default:
                     return keyCode.ToString();
             }
@@ -280,6 +282,11 @@ namespace PuckReplayMod
             else if (value == "enter")
             {
                 value = "return";
+            }
+            else if (value == "printscreen" || value == "prtscn" || value == "prntscrn" || value == "sysreq")
+            {
+                keyCode = KeyCode.Print;
+                return true;
             }
 
             return Enum.TryParse(value, true, out keyCode);
@@ -326,13 +333,27 @@ namespace PuckReplayMod
                 return false;
             }
 
-            KeyControl control = keyboard[key];
-            if (control == null)
+            bool keyMatched;
+            if (hotkey.Key == KeyCode.LeftAlt || hotkey.Key == KeyCode.RightAlt)
             {
-                return false;
+                // Treat either Alt key as the capture-mode bind when Alt is the primary key.
+                bool leftMatched = keyboard.leftAltKey != null &&
+                    (requirePressedThisFrame ? keyboard.leftAltKey.wasPressedThisFrame : keyboard.leftAltKey.isPressed);
+                bool rightMatched = keyboard.rightAltKey != null &&
+                    (requirePressedThisFrame ? keyboard.rightAltKey.wasPressedThisFrame : keyboard.rightAltKey.isPressed);
+                keyMatched = leftMatched || rightMatched;
+            }
+            else
+            {
+                KeyControl control = keyboard[key];
+                if (control == null)
+                {
+                    return false;
+                }
+
+                keyMatched = requirePressedThisFrame ? control.wasPressedThisFrame : control.isPressed;
             }
 
-            bool keyMatched = requirePressedThisFrame ? control.wasPressedThisFrame : control.isPressed;
             return keyMatched && AreModifiersMatched(keyboard, hotkey);
         }
 
@@ -378,6 +399,11 @@ namespace PuckReplayMod
             else if (keyName == "Return")
             {
                 keyName = "Enter";
+            }
+            else if (keyName == "Print" || keyName == "PrintScreen" || keyName == "SysReq")
+            {
+                key = Key.PrintScreen;
+                return true;
             }
 
             if (Enum.TryParse(keyName, true, out key))

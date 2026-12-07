@@ -19,11 +19,28 @@ namespace PuckReplayMod
         private static readonly FieldInfo PadStateField = AccessTools.Field(typeof(PlayerLegPad), "state");
         private static readonly FieldInfo PadPositionTweenField = AccessTools.Field(typeof(PlayerLegPad), "localPositionTween");
         private static readonly FieldInfo PadRotationTweenField = AccessTools.Field(typeof(PlayerLegPad), "localRotationTween");
+        private static readonly FieldInfo PadPositionsField = AccessTools.Field(typeof(PlayerLegPad), "positions");
 
         private static readonly Dictionary<int, PadOverride> ActiveOverrides = new Dictionary<int, PadOverride>();
 
         private static bool hybridLookupResolved;
         private static MethodInfo hybridGetBitsMethod;
+        private static bool synthesizePadsFromBodyState;
+
+        /// <summary>
+        /// Pre-v8 containers omit pad channels. When set, Goalie bodies without HasLegPads
+        /// drive Idle/Butterfly poses from recorded IsSliding / extend flags.
+        /// </summary>
+        public static void SetPlaybackContainerVersion(int containerVersion)
+        {
+            synthesizePadsFromBodyState = containerVersion > 0
+                && containerVersion < ReplayModConstants.ReplayBinaryLegPadChannelVersion;
+        }
+
+        public static void ClearPlaybackContainerVersion()
+        {
+            synthesizePadsFromBodyState = false;
+        }
 
         public static void CaptureInto(PlayerBody playerBody, PlayerBodyTransformPayload payload)
         {
@@ -52,7 +69,7 @@ namespace PuckReplayMod
 
             byte leftState = ToPadStateByte(mesh.PlayerLegPadLeft.State);
             byte rightState = ToPadStateByte(mesh.PlayerLegPadRight.State);
-            if (!hybridLeft && !hybridRight && playerBody.IsSliding.Value)
+            if (!hybridLeft && !hybridRight && playerBody.IsSliding)
             {
                 hybridLeft = leftState == PadStateIdle;
                 hybridRight = rightState == PadStateIdle;
@@ -89,20 +106,31 @@ namespace PuckReplayMod
 
         public static void Apply(Player player, ReplayBodyPoseFrame move)
         {
-            if (player == null || player.PlayerBody == null || move == null || !move.HasLegPads)
+            if (player == null || player.PlayerBody == null || move == null)
             {
                 ClearPlayer(player);
                 return;
             }
 
-            ApplyPose(
-                player,
-                move.LeftPadState,
-                move.RightPadState,
-                move.LeftPadLocalPosition,
-                move.LeftPadLocalRotation,
-                move.RightPadLocalPosition,
-                move.RightPadLocalRotation);
+            if (move.HasLegPads)
+            {
+                ApplyPose(
+                    player,
+                    move.LeftPadState,
+                    move.RightPadState,
+                    move.LeftPadLocalPosition,
+                    move.LeftPadLocalRotation,
+                    move.RightPadLocalPosition,
+                    move.RightPadLocalRotation);
+                return;
+            }
+
+            if (TryApplySynthesizedPads(player, move))
+            {
+                return;
+            }
+
+            ClearPlayer(player);
         }
 
         public static void ApplyInterpolated(Player player, ReplayBodyPoseFrame currentMove, ReplayBodyPoseFrame nextMove, float fraction)
@@ -138,28 +166,53 @@ namespace PuckReplayMod
             Vector3 leftPadLocalPosition,
             Quaternion leftPadLocalRotation,
             Vector3 rightPadLocalPosition,
-            Quaternion rightPadLocalRotation)
+            Quaternion rightPadLocalRotation,
+            bool hasBodyState = false,
+            bool isSliding = false,
+            bool isExtendedLeft = false,
+            bool isExtendedRight = false)
         {
             if (player == null || player.PlayerBody == null)
             {
                 return;
             }
 
-            player.PlayerBody.HasFallen.Value = hasFallen;
-            if (!hasLegPads)
+            PuckRefs.SetNetwork(player.PlayerBody, "hasFallen", hasFallen);
+            if (hasLegPads)
             {
-                ClearPlayer(player);
+                ApplyPose(
+                    player,
+                    leftPadState,
+                    rightPadState,
+                    leftPadLocalPosition,
+                    leftPadLocalRotation,
+                    rightPadLocalPosition,
+                    rightPadLocalRotation);
                 return;
             }
 
-            ApplyPose(
-                player,
-                leftPadState,
-                rightPadState,
-                leftPadLocalPosition,
-                leftPadLocalRotation,
-                rightPadLocalPosition,
-                rightPadLocalRotation);
+            ReplayBodyPoseFrame synthetic = new ReplayBodyPoseFrame
+            {
+                HasBodyState = hasBodyState,
+                IsSliding = isSliding,
+                IsExtendedLeft = isExtendedLeft,
+                IsExtendedRight = isExtendedRight
+            };
+            if (!hasBodyState)
+            {
+                // Fall back to whatever the body already has (e.g. from ApplyStateSamples).
+                synthetic.HasBodyState = true;
+                synthetic.IsSliding = player.PlayerBody.IsSliding;
+                synthetic.IsExtendedLeft = player.PlayerBody.IsExtendedLeft;
+                synthetic.IsExtendedRight = player.PlayerBody.IsExtendedRight;
+            }
+
+            if (TryApplySynthesizedPads(player, synthetic))
+            {
+                return;
+            }
+
+            ClearPlayer(player);
         }
 
         public static void ClearPlayer(Player player)
@@ -196,12 +249,112 @@ namespace PuckReplayMod
             }
 
             PadOverride pose;
-            if (!ActiveOverrides.TryGetValue(pad.GetInstanceID(), out pose))
+            if (!ActiveOverrides.TryGetValue(PuckRefs.ObjectId(pad), out pose))
             {
                 return;
             }
 
             WritePadPose(pad, pose.LocalPosition, pose.LocalRotation, pose.State);
+        }
+
+        private static bool TryApplySynthesizedPads(Player player, ReplayBodyPoseFrame move)
+        {
+            if (!synthesizePadsFromBodyState || player == null || player.Role != PlayerRole.Goalie)
+            {
+                return false;
+            }
+
+            byte leftState;
+            byte rightState;
+            ResolveSynthesizedPadStates(move, out leftState, out rightState);
+            return TryApplyPadStatesFromReferences(player, leftState, rightState);
+        }
+
+        private static void ResolveSynthesizedPadStates(ReplayBodyPoseFrame move, out byte leftState, out byte rightState)
+        {
+            leftState = PadStateIdle;
+            rightState = PadStateIdle;
+            if (move == null || !move.HasBodyState || !move.IsSliding)
+            {
+                return;
+            }
+
+            leftState = move.IsExtendedLeft ? PadStateButterflyExtended : PadStateButterfly;
+            rightState = move.IsExtendedRight ? PadStateButterflyExtended : PadStateButterfly;
+        }
+
+        private static bool TryApplyPadStatesFromReferences(Player player, byte leftPadState, byte rightPadState)
+        {
+            PlayerMesh mesh = player != null && player.PlayerBody != null ? player.PlayerBody.PlayerMesh : null;
+            if (mesh == null)
+            {
+                return false;
+            }
+
+            mesh.SetLegPadsActive(true);
+            Vector3 leftPos;
+            Quaternion leftRot;
+            Vector3 rightPos;
+            Quaternion rightRot;
+            if (!TryGetPadReferencePose(mesh.PlayerLegPadLeft, leftPadState, out leftPos, out leftRot) ||
+                !TryGetPadReferencePose(mesh.PlayerLegPadRight, rightPadState, out rightPos, out rightRot))
+            {
+                ForcePadState(mesh.PlayerLegPadLeft, leftPadState);
+                ForcePadState(mesh.PlayerLegPadRight, rightPadState);
+                return true;
+            }
+
+            ApplyPose(player, leftPadState, rightPadState, leftPos, leftRot, rightPos, rightRot);
+            return true;
+        }
+
+        private static bool TryGetPadReferencePose(PlayerLegPad pad, byte stateByte, out Vector3 position, out Quaternion rotation)
+        {
+            position = Vector3.zero;
+            rotation = Quaternion.identity;
+            if (pad == null || PadPositionsField == null)
+            {
+                return false;
+            }
+
+            object positions = PadPositionsField.GetValue(pad);
+            if (positions == null)
+            {
+                return false;
+            }
+
+            Transform reference = null;
+            try
+            {
+                PropertyInfo itemProperty = positions.GetType().GetProperty("Item");
+                if (itemProperty != null)
+                {
+                    reference = itemProperty.GetValue(positions, new object[] { (PlayerLegPadState)stateByte }) as Transform;
+                }
+            }
+            catch (Exception)
+            {
+                reference = null;
+            }
+
+            if (reference == null)
+            {
+                return false;
+            }
+
+            position = reference.localPosition;
+            rotation = reference.localRotation;
+            return true;
+        }
+
+        private static void ForcePadState(PlayerLegPad pad, byte stateByte)
+        {
+            if (pad == null)
+            {
+                return;
+            }
+
+            pad.State = (PlayerLegPadState)stateByte;
         }
 
         private static void ApplyPose(
@@ -220,7 +373,7 @@ namespace PuckReplayMod
                 return;
             }
 
-            mesh.SetLegsPadsActive(player.Role == PlayerRole.Goalie);
+            mesh.SetLegPadsActive(player.Role == PlayerRole.Goalie);
             Register(mesh.PlayerLegPadLeft, leftPadLocalPosition, leftPadLocalRotation, leftPadState);
             Register(mesh.PlayerLegPadRight, rightPadLocalPosition, rightPadLocalRotation, rightPadState);
             WritePadPose(mesh.PlayerLegPadLeft, leftPadLocalPosition, leftPadLocalRotation, leftPadState);
@@ -234,7 +387,7 @@ namespace PuckReplayMod
                 return;
             }
 
-            ActiveOverrides[pad.GetInstanceID()] = new PadOverride
+            ActiveOverrides[PuckRefs.ObjectId(pad)] = new PadOverride
             {
                 LocalPosition = localPosition,
                 LocalRotation = localRotation,
@@ -246,7 +399,7 @@ namespace PuckReplayMod
         {
             if (pad != null)
             {
-                ActiveOverrides.Remove(pad.GetInstanceID());
+                ActiveOverrides.Remove(PuckRefs.ObjectId(pad));
             }
         }
 

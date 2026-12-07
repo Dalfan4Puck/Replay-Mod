@@ -76,6 +76,22 @@ namespace PuckReplayMod
             return false;
         }
 
+        public ReplayFileSummary TryReadCachedSummary(string filePath, string summaryDirectory)
+        {
+            if (string.IsNullOrEmpty(filePath))
+            {
+                return null;
+            }
+
+            FileInfo file = new FileInfo(filePath);
+            if (!file.Exists)
+            {
+                return null;
+            }
+
+            return this.TryReadSummaryCache(file, summaryDirectory);
+        }
+
         public ReplayFileSummary ReadSummary(string filePath, string summaryDirectory)
         {
             bool isBinaryReplay = ReplayBinarySerializer.IsBinaryReplay(filePath);
@@ -620,9 +636,24 @@ namespace PuckReplayMod
             goalCount = cachedSummary != null ? cachedSummary.GoalCount : 0;
             markerCount = cachedSummary != null ? cachedSummary.MarkerCount : 0;
             gameSegments = cachedSummary != null && cachedSummary.GameSegments != null ? cachedSummary.GameSegments : new List<ReplayGameSegmentSummary>();
+
+            // Only reuse a non-empty timeline from a current cache. Empty lists were previously
+            // trusted even when indexing never ran (or only saw a lazy partial session).
             if (cachedSummary != null &&
                 cachedSummary.SummaryCacheVersion >= ReplayModConstants.ReplaySummaryCacheVersion &&
-                cachedSummary.TimelineEvents != null)
+                cachedSummary.TimelineEvents != null &&
+                cachedSummary.TimelineEvents.Count > 0)
+            {
+                return cachedSummary.TimelineEvents;
+            }
+
+            // Current-version empty timeline from a completed summary write is authoritative.
+            if (cachedSummary != null &&
+                cachedSummary.SummaryCacheVersion >= ReplayModConstants.ReplaySummaryCacheVersion &&
+                cachedSummary.IsMetadataComplete &&
+                cachedSummary.TimelineEvents != null &&
+                cachedSummary.TimelineEvents.Count == 0 &&
+                !string.IsNullOrEmpty(cachedSummary.SummaryGeneratedByModVersion))
             {
                 return cachedSummary.TimelineEvents;
             }

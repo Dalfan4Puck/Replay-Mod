@@ -10,6 +10,8 @@ namespace PuckReplayMod
         public ReplayHeaderDto Header = new ReplayHeaderDto();
         public List<ReplayEventDto> Events = new List<ReplayEventDto>();
         public List<ReplayKeyframeDto> Keyframes = new List<ReplayKeyframeDto>();
+        /// <summary>Binary container version from the file prelude (0 if unknown / JSON).</summary>
+        public int ContainerVersion;
         public bool IsLazyChunkRange;
         public int LazyLoadedThroughTick;
     }

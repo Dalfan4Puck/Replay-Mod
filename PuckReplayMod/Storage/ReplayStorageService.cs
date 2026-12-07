@@ -92,7 +92,7 @@ namespace PuckReplayMod
         {
             for (int i = 0; i < names.Length; i++)
             {
-                string value = global::Utils.GetCommandLineArgument(names[i], null);
+                string value = CommandLineUtils.GetCommandLineArgument(names[i], null);
                 if (!string.IsNullOrEmpty(value))
                 {
                     return value;
@@ -284,12 +284,11 @@ namespace PuckReplayMod
                     }
                 }
 
+                List<ReplayEventDto> timelineSourceEvents = writer.GetTimelineSourceEvents();
+                ReplayStorageProfileSummary storageProfile = writer.GetStorageProfile();
                 writer.Complete(finalPath, header);
                 writer = null;
-                ReplayFileReader reader = new ReplayFileReader();
-                ReplayFileSummary summary = reader.ReadSummary(finalPath, this.SummariesDirectory);
-                summary.RecordingSource = normalizedRecordingSource;
-                reader.WriteSummaryCache(summary, this.SummariesDirectory);
+                this.WriteFinalizeSummary(finalPath, header, normalizedRecordingSource, timelineSourceEvents, storageProfile);
 
                 if (minimumLengthSeconds > 0)
                 {
@@ -362,11 +361,12 @@ namespace PuckReplayMod
                     throw new InvalidOperationException("Replay chunk writer is missing.");
                 }
 
+                // Capture timeline/profile before Complete disposes the writer. Avoids a full-file
+                // Load+decode during GameOver (the previous multi-second CPU spike).
+                List<ReplayEventDto> timelineSourceEvents = writer.GetTimelineSourceEvents();
+                ReplayStorageProfileSummary storageProfile = writer.GetStorageProfile();
                 writer.Complete(finalPath, header);
-                ReplayFileReader reader = new ReplayFileReader();
-                ReplayFileSummary summary = reader.ReadSummary(finalPath, this.SummariesDirectory);
-                summary.RecordingSource = normalizedRecordingSource;
-                reader.WriteSummaryCache(summary, this.SummariesDirectory);
+                this.WriteFinalizeSummary(finalPath, header, normalizedRecordingSource, timelineSourceEvents, storageProfile);
 
                 if (minimumLengthSeconds > 0)
                 {
@@ -380,6 +380,9 @@ namespace PuckReplayMod
 
                 FileInfo file = new FileInfo(finalPath);
                 stopwatch.Stop();
+                ReplayModLog.Info(
+                    "Saved chunked replay: " + file.Name + " (" + file.Length + " bytes, " +
+                    stopwatch.ElapsedMilliseconds + " ms, source=" + normalizedRecordingSource + ").");
                 return new ReplaySaveResult
                 {
                     Success = true,
@@ -420,6 +423,84 @@ namespace PuckReplayMod
                     ErrorMessage = exception.Message,
                     ElapsedMilliseconds = stopwatch.ElapsedMilliseconds
                 };
+            }
+        }
+
+        private void WriteFinalizeSummary(
+            string finalPath,
+            ReplayHeaderDto header,
+            string recordingSource,
+            List<ReplayEventDto> timelineSourceEvents,
+            ReplayStorageProfileSummary storageProfile)
+        {
+            try
+            {
+                FileInfo file = new FileInfo(finalPath);
+                int goalCount;
+                int markerCount;
+                List<ReplayGameSegmentSummary> gameSegments;
+                ReplaySessionData timelineSession = new ReplaySessionData
+                {
+                    Header = header ?? new ReplayHeaderDto(),
+                    Events = timelineSourceEvents ?? new List<ReplayEventDto>()
+                };
+                List<ReplayTimelineEntrySummary> timelineEvents = ReplayTimelineIndexBuilder.Build(
+                    timelineSession,
+                    out goalCount,
+                    out markerCount,
+                    out gameSegments);
+                storageProfile = storageProfile ?? new ReplayStorageProfileSummary();
+
+                ReplayFileSummary summary = new ReplayFileSummary
+                {
+                    FilePath = finalPath,
+                    FileName = file.Name,
+                    SizeBytes = file.Length,
+                    FileCreatedUtcTicks = file.CreationTimeUtc.Ticks,
+                    LastWriteUtc = file.LastWriteTimeUtc,
+                    ServerName = header != null ? header.ServerName : string.Empty,
+                    DisplayName = string.Empty,
+                    RecordedBy = header != null ? header.RecordedBy : string.Empty,
+                    ReplayMagic = header != null ? header.Magic : ReplayModConstants.ReplayMagic,
+                    ReplayFormatVersion = header != null ? header.FormatVersion : ReplayModConstants.ReplayDtoFormatVersion,
+                    ReplayContainerFormat = ReplayModConstants.ReplayBinaryMagic,
+                    ReplayContainerVersion = ReplayModConstants.ReplayBinaryFormatVersion,
+                    ModVersion = header != null ? header.ModVersion : ReplayModConstants.ModVersion,
+                    GameVersion = header != null ? header.GameVersion : string.Empty,
+                    StartedUtcTicks = header != null ? header.StartedUtcTicks : 0L,
+                    EndedUtcTicks = header != null ? header.EndedUtcTicks : 0L,
+                    TickRate = header != null ? header.TickRate : 0,
+                    TotalTicks = header != null ? header.TotalTicks : 0,
+                    EventCount = header != null ? header.EventCount : 0,
+                    HasScoreboard = header != null && header.HasScoreboard,
+                    HasChat = header != null && header.HasChat,
+                    HasMarkers = header != null && header.HasMarkers,
+                    HasGoals = goalCount > 0,
+                    GoalCount = goalCount,
+                    MarkerCount = markerCount,
+                    TimelineEvents = timelineEvents,
+                    GameSegments = gameSegments,
+                    IsFavorite = false,
+                    IsImported = false,
+                    ImportedUtcTicks = 0L,
+                    RecordingSource = recordingSource,
+                    CompressionProfile = storageProfile.CompressionProfile,
+                    ChunkCount = storageProfile.ChunkCount,
+                    CompressedChunkCount = storageProfile.CompressedChunkCount,
+                    DeltaEncodedChunkCount = storageProfile.DeltaEncodedChunkCount,
+                    StoredPayloadBytes = storageProfile.StoredPayloadBytes,
+                    UncompressedPayloadBytes = storageProfile.UncompressedPayloadBytes,
+                    IsMetadataComplete = true,
+                    SummaryCacheVersion = ReplayModConstants.ReplaySummaryCacheVersion,
+                    SummaryGeneratedUtcTicks = DateTime.UtcNow.Ticks,
+                    SummaryGeneratedByModVersion = ReplayModConstants.ModVersion
+                };
+
+                new ReplayFileReader().WriteSummaryCache(summary, this.SummariesDirectory);
+            }
+            catch (Exception exception)
+            {
+                ReplayModLog.Warning("Failed to write lightweight finalize summary for " + finalPath + ": " + exception.Message);
             }
         }
 
@@ -934,6 +1015,11 @@ namespace PuckReplayMod
 
         public string ImportReplay(string sourcePath)
         {
+            return this.ImportReplay(sourcePath, null, null);
+        }
+
+        public string ImportReplay(string sourcePath, string preferredFileName, string displayName)
+        {
             if (string.IsNullOrEmpty(sourcePath))
             {
                 throw new ArgumentException("Replay path is empty.", "sourcePath");
@@ -961,7 +1047,8 @@ namespace PuckReplayMod
             Directory.CreateDirectory(this.ReplaysDirectory);
             Directory.CreateDirectory(this.TempDirectory);
 
-            string destinationPath = this.GetUniqueFilePath(this.ReplaysDirectory, source.Name);
+            string importFileName = this.ResolveImportFileName(preferredFileName, source.Name);
+            string destinationPath = this.GetUniqueFilePath(this.ReplaysDirectory, importFileName);
             string tempPath = this.GetUniqueFilePath(this.TempDirectory, Path.GetFileName(destinationPath));
 
             try
@@ -973,6 +1060,11 @@ namespace PuckReplayMod
                 ReplayFileSummary summary = new ReplayFileReader().ReadSummary(destinationPath, this.SummariesDirectory);
                 summary.IsImported = true;
                 summary.ImportedUtcTicks = DateTime.UtcNow.Ticks;
+                if (!string.IsNullOrWhiteSpace(displayName))
+                {
+                    summary.DisplayName = displayName.Trim();
+                }
+
                 new ReplayFileReader().WriteSummaryCache(summary, this.SummariesDirectory);
                 ReplayModLog.Info("Imported replay: " + destinationPath);
                 return destinationPath;
@@ -1000,6 +1092,145 @@ namespace PuckReplayMod
 
                 throw;
             }
+        }
+
+        public string StageTempReplay(string sourcePath, string preferredFileName)
+        {
+            if (string.IsNullOrEmpty(sourcePath))
+            {
+                throw new ArgumentException("Replay path is empty.", "sourcePath");
+            }
+
+            FileInfo source = new FileInfo(sourcePath.Trim().Trim('"'));
+            if (!source.Exists)
+            {
+                throw new FileNotFoundException("Replay file not found.", sourcePath);
+            }
+
+            Directory.CreateDirectory(this.TempDirectory);
+            string fileName = this.ResolveImportFileName(preferredFileName, source.Name);
+            string destinationPath = this.GetUniqueFilePath(this.TempDirectory, fileName);
+            if (string.Equals(Path.GetFullPath(source.FullName), Path.GetFullPath(destinationPath), StringComparison.OrdinalIgnoreCase))
+            {
+                return destinationPath;
+            }
+
+            File.Copy(source.FullName, destinationPath, true);
+            try
+            {
+                // Warm timeline/goal markers for temp PHL playback (summary lives next to Temp/).
+                new ReplayFileReader().ReadSummary(destinationPath, this.TempDirectory);
+            }
+            catch (Exception exception)
+            {
+                ReplayModLog.Warning("Failed to index temp replay timeline: " + exception.Message);
+            }
+
+            return destinationPath;
+        }
+
+        public string GetSummaryDirectoryFor(string filePath)
+        {
+            if (string.IsNullOrEmpty(filePath) || string.IsNullOrEmpty(this.TempDirectory))
+            {
+                return this.SummariesDirectory;
+            }
+
+            try
+            {
+                string fullPath = Path.GetFullPath(filePath);
+                string tempDirectory = Path.GetFullPath(this.TempDirectory)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                if (fullPath.StartsWith(tempDirectory, StringComparison.OrdinalIgnoreCase))
+                {
+                    return this.TempDirectory;
+                }
+            }
+            catch
+            {
+            }
+
+            return this.SummariesDirectory;
+        }
+
+        public void DeleteManagedReplayFile(string filePath)
+        {
+            if (string.IsNullOrEmpty(filePath))
+            {
+                return;
+            }
+
+            FileInfo file = new FileInfo(filePath);
+            if (!string.Equals(file.Extension, ReplayModConstants.ReplayFileExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            string fullPath = Path.GetFullPath(file.FullName);
+            string replayDirectory = Path.GetFullPath(this.ReplaysDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string tempDirectory = Path.GetFullPath(this.TempDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (!fullPath.StartsWith(replayDirectory, StringComparison.OrdinalIgnoreCase) &&
+                !fullPath.StartsWith(tempDirectory, StringComparison.OrdinalIgnoreCase))
+            {
+                ReplayModLog.Warning("Refusing to delete replay outside managed folders: " + filePath);
+                return;
+            }
+
+            try
+            {
+                this.DeleteSummaryFor(fullPath, this.SummariesDirectory);
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                this.DeleteSummaryFor(fullPath, this.TempDirectory);
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                if (file.Exists)
+                {
+                    file.Delete();
+                }
+            }
+            catch (Exception exception)
+            {
+                ReplayModLog.Warning("Failed to delete managed replay: " + exception.Message);
+            }
+        }
+
+        private string ResolveImportFileName(string preferredFileName, string fallbackFileName)
+        {
+            string candidate = preferredFileName;
+            if (string.IsNullOrWhiteSpace(candidate))
+            {
+                candidate = fallbackFileName;
+            }
+
+            candidate = candidate.Trim();
+            if (!candidate.EndsWith(ReplayModConstants.ReplayFileExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                candidate += ReplayModConstants.ReplayFileExtension;
+            }
+
+            string sanitized = this.SanitizeFileName(Path.GetFileNameWithoutExtension(candidate));
+            if (string.IsNullOrEmpty(sanitized))
+            {
+                sanitized = "phl_replay";
+            }
+
+            if (sanitized.Length > 80)
+            {
+                sanitized = sanitized.Substring(0, 80).Trim();
+            }
+
+            return sanitized + ReplayModConstants.ReplayFileExtension;
         }
 
         public ReplayImportBatchResult ImportReplaysFromImportsFolder()
@@ -1062,14 +1293,25 @@ namespace PuckReplayMod
 
         private bool IsReplayShorterThan(string filePath, int minimumLengthSeconds)
         {
-            ReplayFileSummary summary = new ReplayFileReader().ReadSummary(filePath, this.SummariesDirectory);
-            if (summary == null || summary.TickRate <= 0 || summary.TotalTicks <= 0)
+            try
+            {
+                if (!ReplayBinarySerializer.IsBinaryReplay(filePath))
+                {
+                    return false;
+                }
+
+                ReplayHeaderDto header = ReplayBinarySerializer.ReadHeader(filePath);
+                if (header == null || header.TickRate <= 0 || header.TotalTicks <= 0)
+                {
+                    return false;
+                }
+
+                return header.TotalTicks / (float)header.TickRate < minimumLengthSeconds;
+            }
+            catch
             {
                 return false;
             }
-
-            float durationSeconds = summary.TotalTicks / (float)summary.TickRate;
-            return durationSeconds < minimumLengthSeconds;
         }
 
         private void WriteReplaySummary(string replayPath, ReplaySessionData session)
@@ -1247,6 +1489,50 @@ namespace PuckReplayMod
             };
         }
 
+        private static void SkipRecoveryPreludeAndHeader(FileStream stream, BinaryReader reader, ref int containerVersion)
+        {
+            if (stream == null || reader == null || stream.Length < ReplayModConstants.ReplayBinaryMagic.Length + 4)
+            {
+                return;
+            }
+
+            long start = stream.Position;
+            try
+            {
+                byte[] expected = Encoding.ASCII.GetBytes(ReplayModConstants.ReplayBinaryMagic);
+                byte[] actual = reader.ReadBytes(expected.Length);
+                if (actual.Length != expected.Length)
+                {
+                    stream.Position = start;
+                    return;
+                }
+
+                for (int i = 0; i < expected.Length; i++)
+                {
+                    if (actual[i] != expected[i])
+                    {
+                        stream.Position = start;
+                        return;
+                    }
+                }
+
+                int version = reader.ReadInt32();
+                if (version < 1 || version > ReplayModConstants.ReplayBinaryFormatVersion)
+                {
+                    stream.Position = start;
+                    return;
+                }
+
+                containerVersion = version;
+                // Consume header so the scan starts at the first RCH1 chunk.
+                ReplayBinarySerializer.ReadHeaderFrom(reader);
+            }
+            catch
+            {
+                stream.Position = start;
+            }
+        }
+
         private bool TryReadRecoveryCandidate(FileInfo file, out ReplayRecoveryCandidate candidate, out List<ReplayRecoveryChunk> chunks, out ReplayRecoveryManifest manifest)
         {
             candidate = null;
@@ -1264,6 +1550,7 @@ namespace PuckReplayMod
                 using (BinaryReader reader = new BinaryReader(stream, Encoding.UTF8))
                 {
                     int containerVersion = manifest != null && manifest.ContainerVersion > 0 ? manifest.ContainerVersion : ReplayModConstants.ReplayBinaryFormatVersion;
+                    SkipRecoveryPreludeAndHeader(stream, reader, ref containerVersion);
                     while (stream.Position < stream.Length)
                     {
                         long chunkOffset = stream.Position;

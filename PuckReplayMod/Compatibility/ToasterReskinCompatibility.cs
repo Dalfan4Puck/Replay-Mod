@@ -87,7 +87,7 @@ namespace PuckReplayMod
 
             int appliedPlayers = 0;
             int appliedSticks = 0;
-            foreach (Player player in playerManager.GetReplayPlayers())
+            foreach (Player player in PlayerRegistry.GetReplayPlayers())
             {
                 if (player == null)
                 {
@@ -154,13 +154,13 @@ namespace PuckReplayMod
         {
             bodyCount = 0;
             stickCount = 0;
-            PlayerManager playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
+            PlayerManager playerManager = PuckRefs.Find<PlayerManager>();
             if (playerManager == null)
             {
                 return null;
             }
 
-            foreach (Player player in playerManager.GetReplayPlayers())
+            foreach (Player player in PlayerRegistry.GetReplayPlayers())
             {
                 if (player == null)
                 {

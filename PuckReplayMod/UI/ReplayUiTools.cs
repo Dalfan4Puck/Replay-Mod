@@ -15,8 +15,17 @@ namespace PuckReplayMod
         public static readonly Color FieldColor = new Color(0.15f, 0.15f, 0.15f, 1f);
         public static readonly Color BodyTextColor = new Color(0.82f, 0.86f, 0.9f, 1f);
         public static readonly Color MutedTextColor = new Color(0.68f, 0.72f, 0.76f, 1f);
+        public static readonly Color RowBgColor = new Color(61f / 255f, 61f / 255f, 61f / 255f, 1f);
+        public static readonly Color ButtonBgColor = new Color(57f / 255f, 57f / 255f, 57f / 255f, 1f);
+        public static readonly Color PrimaryTextColor = new Color(0.93f, 0.93f, 0.93f, 1f);
+        public const float LibraryControlHeight = 32f;
+        public const float LibraryRowTitleFontSize = 14f;
+        public const float LibraryRowMetaFontSize = 11f;
+        public const float InlineTeamLogoSize = 24f;
+        public const float DropdownTeamLogoSize = 18f;
         private const string SvgResourcePrefix = "PuckReplayMod.Assets.";
         private static readonly Dictionary<string, VectorImage> SvgIconCache = new Dictionary<string, VectorImage>();
+        private static readonly Dictionary<string, Texture2D> PngIconCache = new Dictionary<string, Texture2D>();
         private static Label activeTooltipLabel;
         private static VisualElement activeTooltipRoot;
 
@@ -95,6 +104,18 @@ namespace PuckReplayMod
             {
                 activeTooltipLabel.style.display = DisplayStyle.None;
             }
+        }
+
+        public static void ClearHoverTooltip()
+        {
+            HideHoverTooltip();
+            if (activeTooltipLabel != null && activeTooltipLabel.parent != null)
+            {
+                activeTooltipLabel.parent.Remove(activeTooltipLabel);
+            }
+
+            activeTooltipLabel = null;
+            activeTooltipRoot = null;
         }
 
         private static Label CreateHoverTooltipLabel()
@@ -195,6 +216,164 @@ namespace PuckReplayMod
             return label;
         }
 
+        public static Label CreateLibraryRowTitleLabel(string text)
+        {
+            Label label = new Label(text ?? string.Empty);
+            label.style.fontSize = LibraryRowTitleFontSize;
+            label.style.color = PrimaryTextColor;
+            label.style.unityFontStyleAndWeight = FontStyle.Bold;
+            label.style.whiteSpace = WhiteSpace.NoWrap;
+            label.style.flexShrink = 0f;
+            return label;
+        }
+
+        public static Label CreateLibraryRowMetaLabel(string text)
+        {
+            Label label = new Label(text ?? string.Empty);
+            label.style.fontSize = LibraryRowMetaFontSize;
+            label.style.color = MutedTextColor;
+            label.style.whiteSpace = WhiteSpace.NoWrap;
+            label.style.textOverflow = TextOverflow.Ellipsis;
+            label.style.overflow = Overflow.Hidden;
+            return label;
+        }
+
+        public static VisualElement CreateInlineTeamLogo(PhlTeamLogoCache cache, string url, string abbrev, float size)
+        {
+            VisualElement icon = new VisualElement();
+            icon.pickingMode = PickingMode.Ignore;
+            icon.style.width = size;
+            icon.style.height = size;
+            icon.style.flexShrink = 0f;
+            icon.style.backgroundSize = new BackgroundSize(BackgroundSizeType.Contain);
+            icon.style.backgroundRepeat = new BackgroundRepeat(Repeat.NoRepeat, Repeat.NoRepeat);
+            icon.style.backgroundPositionX = new BackgroundPosition(BackgroundPositionKeyword.Center);
+            icon.style.backgroundPositionY = new BackgroundPosition(BackgroundPositionKeyword.Center);
+            if (!string.IsNullOrEmpty(abbrev))
+            {
+                icon.tooltip = abbrev;
+            }
+
+            if (cache != null)
+            {
+                cache.Bind(icon, url);
+            }
+
+            return icon;
+        }
+
+        public static void ApplyPhlTeamFilterDropdownLogo(
+            PopupField<string> dropdown,
+            PhlTeamLogoCache cache,
+            Dictionary<string, string> logoMap,
+            string team,
+            string logoElementName,
+            float logoSize,
+            float logoMarginLeft,
+            float logoMarginRight,
+            float textPaddingLeft)
+        {
+            if (dropdown == null)
+            {
+                return;
+            }
+
+            VisualElement input = dropdown.Q<VisualElement>(null, "unity-base-popup-field__input");
+            if (input == null)
+            {
+                return;
+            }
+
+            VisualElement existing = input.Q(logoElementName);
+            if (existing != null)
+            {
+                existing.RemoveFromHierarchy();
+            }
+
+            VisualElement textElement = input.Q<VisualElement>(null, "unity-base-popup-field__text");
+            if (textElement != null)
+            {
+                textElement.style.paddingLeft = 12f;
+            }
+
+            if (cache == null || logoMap == null || string.IsNullOrEmpty(team) ||
+                string.Equals(team, "All", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            string url;
+            if (!logoMap.TryGetValue(team, out url) || string.IsNullOrEmpty(url))
+            {
+                return;
+            }
+
+            VisualElement logo = CreateInlineTeamLogo(cache, url, team, logoSize);
+            logo.name = logoElementName;
+            logo.style.marginLeft = logoMarginLeft;
+            logo.style.marginRight = logoMarginRight;
+            input.Insert(0, logo);
+
+            if (textElement != null)
+            {
+                textElement.style.paddingLeft = textPaddingLeft;
+            }
+        }
+
+        public static void ApplyPhlTeamFilterDropdownPopoverLogos(
+            PopupField<string> dropdown,
+            PhlTeamLogoCache cache,
+            Dictionary<string, string> logoMap)
+        {
+            if (dropdown == null || cache == null || logoMap == null)
+            {
+                return;
+            }
+
+            IPanel panel = dropdown.panel;
+            VisualElement visualTree = panel != null ? panel.visualTree : null;
+            if (visualTree == null)
+            {
+                return;
+            }
+
+            VisualElement popup = visualTree.Q<VisualElement>(null, "unity-base-dropdown");
+            if (popup == null)
+            {
+                return;
+            }
+
+            foreach (VisualElement item in popup.Query<VisualElement>(null, "unity-base-dropdown__item").Build())
+            {
+                Label label = item.Q<Label>(null, "unity-base-dropdown__label");
+                if (label == null || item.Q("PuckReplayModPhlFilterItemLogo") != null)
+                {
+                    continue;
+                }
+
+                string team = label.text;
+                item.style.flexDirection = FlexDirection.Row;
+                item.style.alignItems = Align.Center;
+                if (string.IsNullOrEmpty(team) || string.Equals(team, "All", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string url;
+                if (!logoMap.TryGetValue(team, out url) || string.IsNullOrEmpty(url))
+                {
+                    continue;
+                }
+
+                VisualElement logo = CreateInlineTeamLogo(cache, url, team, DropdownTeamLogoSize);
+                logo.name = "PuckReplayModPhlFilterItemLogo";
+                logo.style.marginLeft = 8f;
+                logo.style.marginRight = 6f;
+                item.Insert(0, logo);
+                label.style.paddingLeft = 4f;
+            }
+        }
+
         public static VisualElement CreateSeparator()
         {
             VisualElement separator = new VisualElement();
@@ -274,6 +453,7 @@ namespace PuckReplayMod
 
         public static void StyleConfigButton(Button button)
         {
+            StripDefaultButtonChrome(button);
             button.style.backgroundColor = new StyleColor(ControlColor);
             button.style.color = Color.white;
             button.style.unityTextAlign = TextAnchor.MiddleCenter;
@@ -289,6 +469,28 @@ namespace PuckReplayMod
             AddHoverEffectsForButton(button);
         }
 
+        /// <summary>
+        /// Unity's default Button 9-slice reads as a black smudge on dark panels.
+        /// </summary>
+        public static void StripDefaultButtonChrome(Button button)
+        {
+            if (button == null)
+            {
+                return;
+            }
+
+            button.style.backgroundImage = StyleKeyword.None;
+            button.style.overflow = Overflow.Hidden;
+            button.style.borderTopWidth = 0f;
+            button.style.borderBottomWidth = 0f;
+            button.style.borderLeftWidth = 0f;
+            button.style.borderRightWidth = 0f;
+            button.style.borderTopLeftRadius = 2f;
+            button.style.borderTopRightRadius = 2f;
+            button.style.borderBottomLeftRadius = 2f;
+            button.style.borderBottomRightRadius = 2f;
+        }
+
         public static void AddHoverEffectsForButton(Button button)
         {
             button.RegisterCallback<MouseEnterEvent>(delegate
@@ -302,6 +504,85 @@ namespace PuckReplayMod
                 button.style.backgroundColor = selected ? new StyleColor(new Color(0.7f, 0.7f, 0.7f, 1f)) : new StyleColor(ControlColor);
                 button.style.color = selected ? Color.black : Color.white;
             });
+        }
+
+        public static VisualElement CreatePngIcon(string fileName, float size)
+        {
+            VisualElement icon = new VisualElement();
+            icon.pickingMode = PickingMode.Ignore;
+            icon.style.width = size;
+            icon.style.height = size;
+            icon.style.flexShrink = 0f;
+            icon.style.backgroundSize = new BackgroundSize(BackgroundSizeType.Contain);
+            icon.style.unityBackgroundScaleMode = ScaleMode.ScaleToFit;
+
+            Texture2D texture = LoadPngIcon(fileName);
+            if (texture != null)
+            {
+                icon.style.backgroundImage = new StyleBackground(texture);
+            }
+
+            return icon;
+        }
+
+        public static Texture2D LoadPngIcon(string fileName)
+        {
+            if (string.IsNullOrEmpty(fileName))
+            {
+                return null;
+            }
+
+            Texture2D cached;
+            if (PngIconCache.TryGetValue(fileName, out cached))
+            {
+                return cached;
+            }
+
+            string resourceName = SvgResourcePrefix + fileName;
+            try
+            {
+                using (Stream stream = typeof(ReplayUiTools).Assembly.GetManifestResourceStream(resourceName))
+                {
+                    if (stream == null)
+                    {
+                        ReplayModLog.Warning("PNG icon resource not found: " + resourceName);
+                        PngIconCache[fileName] = null;
+                        return null;
+                    }
+
+                    byte[] bytes = new byte[stream.Length];
+                    int offset = 0;
+                    while (offset < bytes.Length)
+                    {
+                        int read = stream.Read(bytes, offset, bytes.Length - offset);
+                        if (read <= 0)
+                        {
+                            break;
+                        }
+
+                        offset += read;
+                    }
+
+                    Texture2D texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+                    if (!texture.LoadImage(bytes))
+                    {
+                        UnityEngine.Object.Destroy(texture);
+                        PngIconCache[fileName] = null;
+                        return null;
+                    }
+
+                    texture.wrapMode = TextureWrapMode.Clamp;
+                    texture.filterMode = FilterMode.Bilinear;
+                    PngIconCache[fileName] = texture;
+                    return texture;
+                }
+            }
+            catch (Exception exception)
+            {
+                ReplayModLog.Warning("Failed to load PNG icon " + fileName + ": " + exception.Message);
+                PngIconCache[fileName] = null;
+                return null;
+            }
         }
 
         private static VectorImage LoadSvgIcon(string fileName)
@@ -360,7 +641,24 @@ namespace PuckReplayMod
 
         public static PopupField<string> CreateDropdown(List<string> choices, string value, Action<string> onChanged)
         {
-            PopupField<string> dropdown = new PopupField<string>(choices, choices.Contains(value) ? value : choices[0], null, null);
+            return CreateDropdown(choices, value, onChanged, null, null);
+        }
+
+        public static PopupField<string> CreateDropdown(
+            List<string> choices,
+            string value,
+            Action<string> onChanged,
+            Func<string, string> formatSelectedValue,
+            Func<string, string> formatListItem)
+        {
+            string initial = choices != null && choices.Count > 0
+                ? (choices.Contains(value) ? value : choices[0])
+                : (value ?? string.Empty);
+            PopupField<string> dropdown = new PopupField<string>(
+                choices ?? new List<string> { initial },
+                initial,
+                formatSelectedValue,
+                formatListItem);
             dropdown.style.width = 210f;
             dropdown.style.minWidth = 210f;
             dropdown.style.maxWidth = 210f;
@@ -377,10 +675,18 @@ namespace PuckReplayMod
             dropdown.style.paddingBottom = 0f;
             dropdown.RegisterValueChangedCallback(delegate(ChangeEvent<string> evt)
             {
-                onChanged(evt.newValue);
+                if (onChanged != null)
+                {
+                    onChanged(evt.newValue);
+                }
             });
             StyleDropdown(dropdown);
             return dropdown;
+        }
+
+        internal static void ApplyDropdownStyle(VisualElement dropdown)
+        {
+            StyleDropdown(dropdown);
         }
 
         public static IntegerField CreateIntegerField(int value, Action<int> onChanged)
@@ -855,6 +1161,41 @@ namespace PuckReplayMod
             textElement.style.paddingBottom = 0f;
         }
 
+        public static void DismissOpenDropdownPopovers(VisualElement scope)
+        {
+            if (scope == null)
+            {
+                return;
+            }
+
+            IPanel panel = scope.panel;
+            if (panel != null && panel.focusController != null && panel.focusController.focusedElement is VisualElement focused)
+            {
+                focused.Blur();
+            }
+
+            VisualElement visualTree = panel != null ? panel.visualTree : scope;
+            if (visualTree == null)
+            {
+                return;
+            }
+
+            List<VisualElement> popups = new List<VisualElement>();
+            foreach (VisualElement popup in visualTree.Query<VisualElement>(null, "unity-base-dropdown").Build())
+            {
+                popups.Add(popup);
+            }
+
+            for (int i = 0; i < popups.Count; i++)
+            {
+                VisualElement popup = popups[i];
+                if (popup != null)
+                {
+                    popup.RemoveFromHierarchy();
+                }
+            }
+        }
+
         private static void StyleDropdownPopover(VisualElement dropdown)
         {
             IPanel panel = dropdown.panel;
@@ -870,9 +1211,31 @@ namespace PuckReplayMod
                 return;
             }
 
+            float popoverMinWidth;
+            if (dropdown.userData is float)
+            {
+                popoverMinWidth = (float)dropdown.userData;
+            }
+            else
+            {
+                // Match the closed field width. Do not force the settings-panel 210px default onto
+                // compact playback chips (speed / camera), or those menus stretch absurdly wide.
+                float fieldWidth = dropdown.resolvedStyle.width;
+                if (float.IsNaN(fieldWidth) || fieldWidth < 1f)
+                {
+                    fieldWidth = dropdown.layout.width;
+                }
+
+                popoverMinWidth = fieldWidth >= 1f ? fieldWidth : 96f;
+            }
+
+            popup.style.minWidth = popoverMinWidth;
+            popup.style.width = StyleKeyword.Auto;
+
             VisualElement inner = popup.Q<VisualElement>(null, "unity-base-dropdown__container-inner");
             if (inner != null)
             {
+                inner.style.minWidth = popoverMinWidth;
                 inner.style.backgroundColor = new Color(0.18f, 0.18f, 0.18f, 0.96f);
                 inner.style.borderTopWidth = 1f;
                 inner.style.borderBottomWidth = 1f;

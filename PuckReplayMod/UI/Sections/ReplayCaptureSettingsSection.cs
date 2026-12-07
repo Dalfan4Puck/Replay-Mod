@@ -54,7 +54,7 @@ namespace PuckReplayMod
 
             parent.Add(ReplayUiTools.CreateToggleRow(
                 "Minimap",
-                "Hides the vanilla minimap while Capture Mode is active.",
+                "Optional. Capture Mode (Alt) leaves the minimap visible unless you turn this on.",
                 ui.Settings.CaptureModeHideMinimap,
                 delegate(bool value)
             {
@@ -70,6 +70,31 @@ namespace PuckReplayMod
                 delegate(bool value)
             {
                 ui.Settings.CaptureModeHidePlayerNames = value;
+                ui.SaveSettings();
+                ui.RefreshCaptureModeVisibility();
+            }));
+
+            parent.Add(ReplayUiTools.CreateHeader("World Visibility"));
+            parent.Add(ReplayUiTools.CreateNote("Also available as a button next to the camera on the playback bar. Player bodies and sticks stay visible."));
+
+            parent.Add(ReplayUiTools.CreateToggleRow(
+                "Only bodies and sticks",
+                "Hides the rink, boards, glass, props, and other world meshes during playback.",
+                ui.Settings.CaptureModeBodiesAndSticksOnly,
+                delegate(bool value)
+            {
+                ui.Settings.CaptureModeBodiesAndSticksOnly = value;
+                ui.SaveSettings();
+                ui.RefreshCaptureModeVisibility();
+            }));
+
+            parent.Add(ReplayUiTools.CreateToggleRow(
+                "Keep puck visible",
+                "When Only bodies and sticks is on, leave the puck visible too.",
+                ui.Settings.CaptureModeKeepPuckVisible,
+                delegate(bool value)
+            {
+                ui.Settings.CaptureModeKeepPuckVisible = value;
                 ui.SaveSettings();
                 ui.RefreshCaptureModeVisibility();
             }));

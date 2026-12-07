@@ -46,7 +46,8 @@ namespace PuckReplayMod
             }
 
             Active = this;
-            EventManager.AddEventListener("Event_Server_OnVoteRemoved", this.Event_Server_OnVoteRemoved);
+            LegacyEvents.Add("Event_Server_OnVoteRemoved", this.Event_Server_OnVoteRemoved);
+            EventManager.Subscribe<ChatCommandReceived>(this.OnChatCommandReceived);
             this.isInitialized = true;
             ReplayModLog.Info("Server replay chat commands initialized.");
         }
@@ -58,7 +59,8 @@ namespace PuckReplayMod
                 return;
             }
 
-            EventManager.RemoveEventListener("Event_Server_OnVoteRemoved", this.Event_Server_OnVoteRemoved);
+            EventManager.Unsubscribe<ChatCommandReceived>(this.OnChatCommandReceived);
+            LegacyEvents.Remove("Event_Server_OnVoteRemoved", this.Event_Server_OnVoteRemoved);
             if (Active == this)
             {
                 Active = null;
@@ -159,20 +161,31 @@ namespace PuckReplayMod
             return args != null && args.Length > 0 ? args[0].ToLowerInvariant() : "help";
         }
 
+        private void OnChatCommandReceived(ChatCommandReceived message)
+        {
+            if (!IsReplayCommand(message.Command))
+            {
+                return;
+            }
+
+            Player player = PlayerRegistry.GetPlayerByClientId(message.ClientId);
+            TryHandlePatchedCommand(player, message.Command, message.Args, null);
+        }
+
         private void Event_Server_OnVoteRemoved(Dictionary<string, object> message)
         {
-            if (message == null || !message.ContainsKey("vote"))
+            if (message == null || !message.ContainsKey("voteState") || !(message["voteState"] is VoteState))
             {
                 return;
             }
 
-            Vote vote = message["vote"] as Vote;
-            if (vote == null || vote.Name != RecordingVoteName)
+            VoteState vote = (VoteState)message["voteState"];
+            if (vote.Name.ToString() != RecordingVoteName)
             {
                 return;
             }
 
-            if (!vote.Passed)
+            if (vote.Outcome != VoteOutcome.Passed)
             {
                 ReplayModLog.Info("Server replay recording vote failed.");
                 return;
@@ -267,31 +280,33 @@ namespace PuckReplayMod
                 return;
             }
 
-            VoteManager voteManager = MonoBehaviourSingleton<VoteManager>.Instance;
+            VoteManager voteManager = PuckRefs.Find<VoteManager>();
             if (voteManager == null)
             {
                 this.SendToPlayer(player, "Replay recording vote is not available yet.", "#e74c3c", preferredChatManager);
                 return;
             }
 
-            string steamId = player.SteamId.Value.ToString();
-            Vote existingVote = voteManager.Server_GetVoteByName(RecordingVoteName);
-            if (existingVote != null)
+            VoteState existingVote;
+            if (VoteRegistry.TryGetTeamVoteByName(RecordingVoteName, player.Team, out existingVote))
             {
-                existingVote.CastVote(steamId, true);
+                voteManager.Server_CastVote(existingVote.Id, player, true);
                 return;
             }
 
-            int requiredVotes = Math.Max(1, this.settings.VotesToStartRecording);
-            voteManager.Server_AddVote(
+            voteManager.Server_StartVote(player, new VoteProposal(
                 RecordingVoteName,
                 "Replay Recording",
                 "use /replay vote",
+                "Start a replay recording?",
                 AllPlayerTeams,
-                RecordingVoteTimeoutSeconds,
-                steamId,
-                requiredVotes,
-                null);
+                () =>
+                {
+                    if (this.recorder != null && !this.recorder.IsRecording)
+                    {
+                        this.recorder.StartRecording("vote");
+                    }
+                }));
         }
 
         private void SendToPlayer(Player player, string message, string color, ChatManager preferredChatManager)
@@ -388,15 +403,13 @@ namespace PuckReplayMod
                 return false;
             }
 
-            if (player.AdminLevel != null && player.AdminLevel.Value > 0)
+            if (player.AdminLevel > 0 || player.IsServerAdmin)
             {
                 return true;
             }
 
-            ServerManager serverManager = NetworkBehaviourSingleton<ServerManager>.Instance;
-            return serverManager != null &&
-                serverManager.AdminManager != null &&
-                serverManager.AdminManager.IsSteamIdAdmin(player.SteamId.Value.ToString());
+            AdminManager adminManager = PuckRefs.Find<AdminManager>();
+            return adminManager != null && adminManager.IsServerAdmin(player.OwnerClientId, player.SteamId);
         }
 
         private ChatManager GetChatManager(ChatManager preferredChatManager)
@@ -412,7 +425,7 @@ namespace PuckReplayMod
                 return this.chatManager;
             }
 
-            ChatManager singleton = MonoBehaviourSingleton<ChatManager>.Instance;
+            ChatManager singleton = PuckRefs.Find<ChatManager>();
             if (singleton != null)
             {
                 this.chatManager = singleton;
